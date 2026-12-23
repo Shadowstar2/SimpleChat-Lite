@@ -1,12 +1,30 @@
 export type User = {
   id: string;
   username: string;
+  display_name: string;
   created_at: string;
+};
+
+export type ConversationMember = {
+  user_id: string;
+  username: string;
+  display_name: string;
+};
+
+export type Conversation = {
+  id: string;
+  is_group: boolean;
+  name: string;
+  created_by: string;
+  created_at: string;
+  members: ConversationMember[];
 };
 
 export type ChatMessage = {
   id: string;
+  conversation_id: string;
   sender_username: string;
+  sender_display_name: string;
   body: string;
   created_at: string;
 };
@@ -58,15 +76,56 @@ export async function logoutUser(): Promise<void> {
   await requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
 }
 
-export async function fetchMessages(): Promise<ChatMessage[]> {
-  const data = await requestJson<{ messages: ChatMessage[] }>('/api/messages');
+export async function updateProfile(payload: {
+  username: string;
+  display_name: string;
+  password?: string;
+}): Promise<User> {
+  const data = await requestJson<{ user: User }>('/api/auth/me', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  return data.user;
+}
+
+export async function fetchConversations(): Promise<Conversation[]> {
+  const data = await requestJson<{ conversations: Conversation[] }>('/api/conversations');
+  return data.conversations;
+}
+
+export async function createDm(username: string): Promise<Conversation> {
+  const data = await requestJson<{ conversation: Conversation }>('/api/conversations/dm', {
+    method: 'POST',
+    body: JSON.stringify({ username }),
+  });
+  return data.conversation;
+}
+
+export async function createGroup(name: string, members: string[]): Promise<Conversation> {
+  const data = await requestJson<{ conversation: Conversation }>('/api/conversations/group', {
+    method: 'POST',
+    body: JSON.stringify({ name, members }),
+  });
+  return data.conversation;
+}
+
+export async function leaveGroup(conversationId: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/conversations/${encodeURIComponent(conversationId)}/leave`, {
+    method: 'POST',
+  });
+}
+
+export async function fetchMessages(conversationId: string): Promise<ChatMessage[]> {
+  const data = await requestJson<{ messages: ChatMessage[] }>(
+    `/api/messages?conversationId=${encodeURIComponent(conversationId)}`,
+  );
   return data.messages;
 }
 
-export async function sendMessage(body: string): Promise<ChatMessage> {
+export async function sendMessage(conversationId: string, body: string): Promise<ChatMessage> {
   const data = await requestJson<{ message: ChatMessage }>('/api/messages', {
     method: 'POST',
-    body: JSON.stringify({ body }),
+    body: JSON.stringify({ conversationId, body }),
   });
   return data.message;
 }

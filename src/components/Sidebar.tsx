@@ -1,39 +1,108 @@
-import { LogOut } from 'lucide-react';
-import { User } from '../lib/api';
+import { ChevronDown, LogOut, Plus, Search, Settings } from 'lucide-react';
+import { Conversation, User } from '../lib/api';
 import Brand from './Brand';
+import ChannelList from './ChannelList';
 
 type SidebarProps = {
+  groups: Conversation[];
+  dms: Conversation[];
+  active: Conversation | null;
   user: User;
+  search: string;
+  setSearch: (value: string) => void;
   mobileOpen: boolean;
   setMobileOpen: (value: boolean) => void;
+  onSelect: (conversation: Conversation) => void;
+  onHome: () => void;
+  onOpenModal: (modal: 'group' | 'dm' | 'settings') => void;
   onLogout: () => void;
+  clearError: () => void;
 };
 
-export default function Sidebar({ user, mobileOpen, setMobileOpen, onLogout }: SidebarProps) {
+export default function Sidebar({
+  groups,
+  dms,
+  active,
+  user,
+  search,
+  setSearch,
+  mobileOpen,
+  setMobileOpen,
+  onSelect,
+  onHome,
+  onOpenModal,
+  onLogout,
+  clearError,
+}: SidebarProps) {
+  const open = (modal: 'group' | 'dm' | 'settings') => {
+    clearError();
+    onOpenModal(modal);
+  };
+
   return (
     <aside className={`sidebar ${mobileOpen ? 'open' : ''}`}>
       <div className="workspace">
-        <button
-          className="workspace-home"
-          onClick={() => setMobileOpen(false)}
-          aria-label="SimpleChat Lite"
-        >
+        <button className="workspace-home" onClick={onHome} aria-label="Go to SimpleChat home">
           <Brand className="workspace-logo" />
           <span>
             SimpleChat
             <small>lite</small>
           </span>
+          <ChevronDown size={15} />
         </button>
       </div>
       <div className="side-scroll">
-        <div className="side-empty">Signed in as @{user.username}.</div>
+        <section className="side-section">
+          <div className="section-head">
+            <span>DIRECT MESSAGES</span>
+            <button type="button" title="New DM" onClick={() => open('dm')}>
+              <Plus size={16} />
+            </button>
+          </div>
+          <div className="searchbox">
+            <Search size={14} />
+            <input
+              value={search}
+              onChange={event => setSearch(event.target.value)}
+              placeholder="Find a conversation"
+            />
+          </div>
+          <ChannelList
+            conversations={dms}
+            active={active}
+            userId={user.id}
+            onSelect={onSelect}
+            setMobileOpen={setMobileOpen}
+            emptyText="Start a conversation with someone."
+            search={search}
+          />
+        </section>
+        <section className="side-section">
+          <div className="section-head">
+            <span>GROUP CHATS</span>
+            <button type="button" title="New group" onClick={() => open('group')}>
+              <Plus size={16} />
+            </button>
+          </div>
+          <ChannelList
+            conversations={groups}
+            active={active}
+            userId={user.id}
+            onSelect={onSelect}
+            setMobileOpen={setMobileOpen}
+            emptyText="Your group chats will show up here."
+          />
+        </section>
       </div>
       <div className="user-panel">
-        <div className="avatar">{user.username.slice(0, 1).toUpperCase()}</div>
+        <div className="avatar">{(user.display_name || user.username).slice(0, 1).toUpperCase()}</div>
         <div className="user-meta">
-          <strong>{user.username}</strong>
+          <strong>{user.display_name || user.username}</strong>
           <span>@{user.username}</span>
         </div>
+        <button type="button" title="Settings" onClick={() => open('settings')}>
+          <Settings size={17} />
+        </button>
         <button type="button" title="Sign out" onClick={onLogout}>
           <LogOut size={17} />
         </button>

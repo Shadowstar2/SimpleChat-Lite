@@ -18,6 +18,7 @@ export interface Env {
 type UserRow = {
   id: string;
   username: string;
+  display_name: string | null;
   password_hash: string;
   created_at: string;
 };
@@ -25,13 +26,38 @@ type UserRow = {
 type SessionUserRow = {
   id: string;
   username: string;
+  display_name: string | null;
   created_at: string;
   expires_at: string;
 };
 
+type AuthUser = {
+  id: string;
+  username: string;
+  display_name: string;
+  created_at: string;
+};
+
+type ConversationRow = {
+  id: string;
+  is_group: number;
+  name: string;
+  created_by: string;
+  created_at: string;
+};
+
+type ConversationMemberRow = {
+  conversation_id: string;
+  user_id: string;
+  username: string;
+  display_name: string | null;
+};
+
 type MessageRow = {
   id: string;
+  conversation_id: string | null;
   sender_username: string;
+  sender_display_name?: string | null;
   body: string;
   created_at: string;
 };
@@ -42,6 +68,34 @@ const PBKDF2_ITERATIONS = 100_000;
 const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
 
 const textEncoder = new TextEncoder();
+let schemaEnsured = false;
+
+async function ensureSchema(db: D1Database): Promise<void> {
+  if (schemaEnsured) return;
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS users (id text primary key, username text not null unique, display_name text not null default '', password_hash text not null, created_at text not null)`,
+    `CREATE TABLE IF NOT EXISTS sessions (token_hash text primary key, user_id text not null references users(id) on delete cascade, expires_at text not null)`,
+    `CREATE TABLE IF NOT EXISTS conversations (id text primary key, is_group integer not null default 0, name text not null default '', created_by text not null references users(id) on delete cascade, created_at text not null)`,
+    `CREATE TABLE IF NOT EXISTS conversation_members (conversation_id text not null references conversations(id) on delete cascade, user_id text not null references users(id) on delete cascade, primary key (conversation_id, user_id))`,
+    `CREATE TABLE IF NOT EXISTS messages (id text primary key, conversation_id text references conversations(id) on delete cascade, sender_username text not null, body text not null, created_at text not null)`,
+  ];
+  for (const sql of statements) {
+    await db.prepare(sql).run();
+  }
+  try {
+    await db.prepare(`ALTER TABLE users ADD COLUMN display_name text not null default ''`).run();
+  } catch {
+    // Column already exists
+  }
+  try {
+    await db.prepare(`ALTER TABLE messages ADD COLUMN conversation_id text references conversations(id) on delete cascade`).run();
+  } catch {
+    // Column already exists
+  }
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_conversation_members_user_id ON conversation_members(user_id)`).run();
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_messages_conversation_created_at ON messages(conversation_id, created_at)`).run();
+  schemaEnsured = true;
+}
 
 function json(body: unknown, status = 200, extraHeaders?: HeadersInit): Response {
   const headers = new Headers(extraHeaders);
@@ -158,12 +212,12 @@ async function createSession(env: Env, userId: string): Promise<string> {
   return rawToken;
 }
 
-async function getAuthenticatedUser(request: Request, env: Env): Promise<{ id: string; username: string; created_at: string } | null> {
+async function getAuthenticatedUser(request: Request, env: Env): Promise<AuthUser | null> {
   const rawToken = parseCookie(request, SESSION_COOKIE_NAME);
   if (!rawToken) return null;
   const tokenHash = await sha256Hex(rawToken);
   const row = await env.DB.prepare(
-    'SELECT users.id, users.username, users.created_at, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?',
+    'SELECT users.id, users.username, users.display_name, users.created_at, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?',
   ).bind(tokenHash).first<SessionUserRow>();
 
   if (!row) return null;
@@ -171,11 +225,16 @@ async function getAuthenticatedUser(request: Request, env: Env): Promise<{ id: s
     await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
     return null;
   }
-  return { id: row.id, username: row.username, created_at: row.created_at };
+  return {
+    id: row.id,
+    username: row.username,
+    display_name: row.display_name || row.username,
+    created_at: row.created_at,
+  };
 }
 
 function normalizeUsername(value: unknown): string {
-  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return typeof value === 'string' ? value.trim().replace(/^@+/, '').toLowerCase() : '';
 }
 
 async function parseJsonBody<T>(request: Request): Promise<T | null> {
@@ -184,6 +243,29 @@ async function parseJsonBody<T>(request: Request): Promise<T | null> {
   } catch {
     return null;
   }
+}
+
+async function loadConversationById(db: D1Database, conversationId: string) {
+  const conv = await db.prepare('SELECT id, is_group, name, created_by, created_at FROM conversations WHERE id = ?')
+    .bind(conversationId)
+    .first<ConversationRow>();
+  if (!conv) return null;
+  const { results: members } = await db.prepare(
+    'SELECT conversation_members.conversation_id, users.id as user_id, users.username, users.display_name FROM conversation_members JOIN users ON users.id = conversation_members.user_id WHERE conversation_members.conversation_id = ?',
+  ).bind(conversationId).all<ConversationMemberRow>();
+
+  return {
+    id: conv.id,
+    is_group: Boolean(conv.is_group),
+    name: conv.name,
+    created_by: conv.created_by,
+    created_at: conv.created_at,
+    members: members.map(member => ({
+      user_id: member.user_id,
+      username: member.username,
+      display_name: member.display_name || member.username,
+    })),
+  };
 }
 
 export default {
@@ -198,6 +280,7 @@ export default {
       if (!env.DB) {
         return json({ error: 'Database binding (DB) is not configured.' }, 503);
       }
+      await ensureSchema(env.DB);
 
       if (url.pathname === '/api/auth/register' && request.method === 'POST') {
         const body = await parseJsonBody<{ username?: unknown; password?: unknown }>(request);
@@ -228,8 +311,8 @@ export default {
         const passwordHash = await hashPassword(password, env.PASSWORD_PEPPER ?? '');
 
         try {
-          await env.DB.prepare('INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)')
-            .bind(id, username, passwordHash, createdAt)
+          await env.DB.prepare('INSERT INTO users (id, username, display_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)')
+            .bind(id, username, username, passwordHash, createdAt)
             .run();
         } catch {
           return json({ error: 'That username is already taken.' }, 409);
@@ -237,7 +320,7 @@ export default {
 
         const rawToken = await createSession(env, id);
         return json(
-          { user: { id, username, created_at: createdAt } },
+          { user: { id, username, display_name: username, created_at: createdAt } },
           201,
           { 'set-cookie': buildSessionCookie(rawToken, request, url) },
         );
@@ -254,7 +337,7 @@ export default {
           return json({ error: 'Enter your username and password.' }, 400);
         }
 
-        const user = await env.DB.prepare('SELECT id, username, password_hash, created_at FROM users WHERE username = ?')
+        const user = await env.DB.prepare('SELECT id, username, display_name, password_hash, created_at FROM users WHERE username = ?')
           .bind(username)
           .first<UserRow>();
 
@@ -264,7 +347,14 @@ export default {
 
         const rawToken = await createSession(env, user.id);
         return json(
-          { user: { id: user.id, username: user.username, created_at: user.created_at } },
+          {
+            user: {
+              id: user.id,
+              username: user.username,
+              display_name: user.display_name || user.username,
+              created_at: user.created_at,
+            },
+          },
           200,
           { 'set-cookie': buildSessionCookie(rawToken, request, url) },
         );
@@ -289,35 +379,296 @@ export default {
         return json({ user });
       }
 
+      if (url.pathname === '/api/auth/me' && request.method === 'PATCH') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const body = await parseJsonBody<{ username?: unknown; display_name?: unknown; password?: unknown }>(request);
+        if (!body) return json({ error: 'Invalid JSON request body.' }, 400);
+
+        const nextUsername = normalizeUsername(body.username ?? user.username);
+        const nextDisplayName = typeof body.display_name === 'string' ? body.display_name.trim() : user.display_name;
+        const nextPassword = typeof body.password === 'string' ? body.password : '';
+
+        if (!USERNAME_REGEX.test(nextUsername)) {
+          return json({ error: 'Username must be 3–20 characters and use only letters, numbers, or underscores.' }, 400);
+        }
+        if (!nextDisplayName || nextDisplayName.length > 32) {
+          return json({ error: 'Display name must be 1–32 characters.' }, 400);
+        }
+        if (nextPassword && (nextPassword.length < 6 || nextPassword.length > 128)) {
+          return json({ error: 'Password must be 6–128 characters.' }, 400);
+        }
+
+        if (nextUsername !== user.username) {
+          const taken = await env.DB.prepare('SELECT id FROM users WHERE username = ? AND id != ?')
+            .bind(nextUsername, user.id)
+            .first<{ id: string }>();
+          if (taken) {
+            return json({ error: 'That username is already taken.' }, 409);
+          }
+        }
+
+        if (nextPassword) {
+          const passwordHash = await hashPassword(nextPassword, env.PASSWORD_PEPPER ?? '');
+          await env.DB.prepare('UPDATE users SET username = ?, display_name = ?, password_hash = ? WHERE id = ?')
+            .bind(nextUsername, nextDisplayName, passwordHash, user.id)
+            .run();
+        } else {
+          await env.DB.prepare('UPDATE users SET username = ?, display_name = ? WHERE id = ?')
+            .bind(nextUsername, nextDisplayName, user.id)
+            .run();
+        }
+
+        if (nextUsername !== user.username) {
+          await env.DB.prepare('UPDATE messages SET sender_username = ? WHERE sender_username = ?')
+            .bind(nextUsername, user.username)
+            .run();
+        }
+
+        return json({
+          user: {
+            id: user.id,
+            username: nextUsername,
+            display_name: nextDisplayName,
+            created_at: user.created_at,
+          },
+        });
+      }
+
+      if (url.pathname === '/api/conversations' && request.method === 'GET') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const { results: convRows } = await env.DB.prepare(
+          'SELECT conversations.id, conversations.is_group, conversations.name, conversations.created_by, conversations.created_at FROM conversations JOIN conversation_members ON conversation_members.conversation_id = conversations.id WHERE conversation_members.user_id = ? ORDER BY conversations.created_at DESC',
+        ).bind(user.id).all<ConversationRow>();
+
+        if (!convRows.length) return json({ conversations: [] });
+
+        const convIds = convRows.map(c => c.id);
+        const placeholders = convIds.map(() => '?').join(', ');
+        const { results: memberRows } = await env.DB.prepare(
+          `SELECT conversation_members.conversation_id, users.id as user_id, users.username, users.display_name FROM conversation_members JOIN users ON users.id = conversation_members.user_id WHERE conversation_members.conversation_id IN (${placeholders})`,
+        ).bind(...convIds).all<ConversationMemberRow>();
+
+        const membersByConv = new Map<string, { user_id: string; username: string; display_name: string }[]>();
+        for (const m of memberRows) {
+          const list = membersByConv.get(m.conversation_id) ?? [];
+          list.push({
+            user_id: m.user_id,
+            username: m.username,
+            display_name: m.display_name || m.username,
+          });
+          membersByConv.set(m.conversation_id, list);
+        }
+
+        return json({
+          conversations: convRows.map(c => ({
+            id: c.id,
+            is_group: Boolean(c.is_group),
+            name: c.name,
+            created_by: c.created_by,
+            created_at: c.created_at,
+            members: membersByConv.get(c.id) ?? [],
+          })),
+        });
+      }
+
+      if (url.pathname === '/api/conversations/dm' && request.method === 'POST') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const body = await parseJsonBody<{ username?: unknown }>(request);
+        if (!body) return json({ error: 'Invalid JSON request body.' }, 400);
+
+        const targetUsername = normalizeUsername(body.username);
+        if (!USERNAME_REGEX.test(targetUsername)) {
+          return json({ error: 'Enter a valid username (3–20 characters).' }, 400);
+        }
+        if (targetUsername === user.username) {
+          return json({ error: "You can't start a DM with yourself." }, 400);
+        }
+
+        const target = await env.DB.prepare('SELECT id, username, display_name FROM users WHERE username = ?')
+          .bind(targetUsername)
+          .first<{ id: string; username: string; display_name: string | null }>();
+        if (!target) {
+          return json({ error: 'No user found with that username.' }, 404);
+        }
+
+        const existing = await env.DB.prepare(
+          `SELECT conversations.id FROM conversations
+           JOIN conversation_members m1 ON m1.conversation_id = conversations.id AND m1.user_id = ?
+           JOIN conversation_members m2 ON m2.conversation_id = conversations.id AND m2.user_id = ?
+           WHERE conversations.is_group = 0
+           LIMIT 1`,
+        ).bind(user.id, target.id).first<{ id: string }>();
+
+        if (existing) {
+          const conversation = await loadConversationById(env.DB, existing.id);
+          return json({ conversation });
+        }
+
+        const convId = crypto.randomUUID();
+        const createdAt = new Date().toISOString();
+        await env.DB.prepare('INSERT INTO conversations (id, is_group, name, created_by, created_at) VALUES (?, 0, ?, ?, ?)')
+          .bind(convId, '', user.id, createdAt)
+          .run();
+        await env.DB.prepare('INSERT INTO conversation_members (conversation_id, user_id) VALUES (?, ?)')
+          .bind(convId, user.id)
+          .run();
+        await env.DB.prepare('INSERT INTO conversation_members (conversation_id, user_id) VALUES (?, ?)')
+          .bind(convId, target.id)
+          .run();
+
+        const conversation = await loadConversationById(env.DB, convId);
+        return json({ conversation }, 201);
+      }
+
+      if (url.pathname === '/api/conversations/group' && request.method === 'POST') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const body = await parseJsonBody<{ name?: unknown; members?: unknown }>(request);
+        if (!body) return json({ error: 'Invalid JSON request body.' }, 400);
+
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        if (!name || name.length > 64) {
+          return json({ error: 'Group name must be 1–64 characters.' }, 400);
+        }
+
+        const rawMembers = Array.isArray(body.members) ? body.members : [];
+        const invitedUsernames = [...new Set(rawMembers.map(normalizeUsername).filter(u => u && u !== user.username))];
+        const memberIds = [user.id];
+
+        for (const invited of invitedUsernames) {
+          if (!USERNAME_REGEX.test(invited)) {
+            return json({ error: `Invalid username: @${invited}` }, 400);
+          }
+          const found = await env.DB.prepare('SELECT id FROM users WHERE username = ?')
+            .bind(invited)
+            .first<{ id: string }>();
+          if (!found) {
+            return json({ error: `No user found with username @${invited}.` }, 404);
+          }
+          if (!memberIds.includes(found.id)) {
+            memberIds.push(found.id);
+          }
+        }
+
+        const convId = crypto.randomUUID();
+        const createdAt = new Date().toISOString();
+        await env.DB.prepare('INSERT INTO conversations (id, is_group, name, created_by, created_at) VALUES (?, 1, ?, ?, ?)')
+          .bind(convId, name, user.id, createdAt)
+          .run();
+
+        for (const memberId of memberIds) {
+          await env.DB.prepare('INSERT INTO conversation_members (conversation_id, user_id) VALUES (?, ?)')
+            .bind(convId, memberId)
+            .run();
+        }
+
+        const conversation = await loadConversationById(env.DB, convId);
+        return json({ conversation }, 201);
+      }
+
+      const leaveMatch = url.pathname.match(/^\/api\/conversations\/([^/]+)\/leave$/);
+      if (leaveMatch && request.method === 'POST') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const conversationId = decodeURIComponent(leaveMatch[1]);
+        const conv = await env.DB.prepare('SELECT id, is_group FROM conversations WHERE id = ?')
+          .bind(conversationId)
+          .first<{ id: string; is_group: number }>();
+        if (!conv || !conv.is_group) {
+          return json({ error: 'Group conversation not found.' }, 404);
+        }
+
+        await env.DB.prepare('DELETE FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
+          .bind(conversationId, user.id)
+          .run();
+
+        const remaining = await env.DB.prepare('SELECT count(*) as count FROM conversation_members WHERE conversation_id = ?')
+          .bind(conversationId)
+          .first<{ count: number }>();
+        if (!remaining || remaining.count === 0) {
+          await env.DB.prepare('DELETE FROM conversations WHERE id = ?').bind(conversationId).run();
+        }
+
+        return json({ ok: true });
+      }
+
       if (url.pathname === '/api/messages' && request.method === 'GET') {
         const user = await getAuthenticatedUser(request, env);
         if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const conversationId = url.searchParams.get('conversationId')?.trim() || '';
+        if (!conversationId) {
+          return json({ error: 'conversationId is required.' }, 400);
+        }
+
+        const membership = await env.DB.prepare(
+          'SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+        ).bind(conversationId, user.id).first();
+        if (!membership) {
+          return json({ error: 'Conversation not found.' }, 404);
+        }
+
         const { results } = await env.DB.prepare(
-          'SELECT id, sender_username, body, created_at FROM messages ORDER BY created_at ASC LIMIT 200',
-        ).all<MessageRow>();
-        return json({ messages: results });
+          `SELECT messages.id, messages.conversation_id, messages.sender_username, users.display_name as sender_display_name, messages.body, messages.created_at
+           FROM messages
+           LEFT JOIN users ON users.username = messages.sender_username
+           WHERE messages.conversation_id = ?
+           ORDER BY messages.created_at ASC
+           LIMIT 200`,
+        ).bind(conversationId).all<MessageRow>();
+
+        return json({
+          messages: results.map(m => ({
+            id: m.id,
+            conversation_id: m.conversation_id,
+            sender_username: m.sender_username,
+            sender_display_name: m.sender_display_name || m.sender_username,
+            body: m.body,
+            created_at: m.created_at,
+          })),
+        });
       }
 
       if (url.pathname === '/api/messages' && request.method === 'POST') {
         const user = await getAuthenticatedUser(request, env);
         if (!user) return json({ error: 'Unauthorized.' }, 401);
 
-        const payload = await parseJsonBody<{ body?: unknown }>(request);
+        const payload = await parseJsonBody<{ conversationId?: unknown; body?: unknown }>(request);
         if (!payload) return json({ error: 'Invalid JSON request body.' }, 400);
 
+        const conversationId = typeof payload.conversationId === 'string' ? payload.conversationId.trim() : '';
         const body = typeof payload.body === 'string' ? payload.body.trim() : '';
+
+        if (!conversationId) return json({ error: 'conversationId is required.' }, 400);
         if (!body) return json({ error: 'Message cannot be empty.' }, 400);
         if (body.length > 2000) return json({ error: 'Message must be 2,000 characters or fewer.' }, 400);
 
-        const message: MessageRow = {
+        const membership = await env.DB.prepare(
+          'SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+        ).bind(conversationId, user.id).first();
+        if (!membership) {
+          return json({ error: 'Conversation not found.' }, 404);
+        }
+
+        const message = {
           id: crypto.randomUUID(),
+          conversation_id: conversationId,
           sender_username: user.username,
+          sender_display_name: user.display_name,
           body,
           created_at: new Date().toISOString(),
         };
 
-        await env.DB.prepare('INSERT INTO messages (id, sender_username, body, created_at) VALUES (?, ?, ?, ?)')
-          .bind(message.id, message.sender_username, message.body, message.created_at)
+        await env.DB.prepare('INSERT INTO messages (id, conversation_id, sender_username, body, created_at) VALUES (?, ?, ?, ?, ?)')
+          .bind(message.id, message.conversation_id, message.sender_username, message.body, message.created_at)
           .run();
 
         return json({ message }, 201);

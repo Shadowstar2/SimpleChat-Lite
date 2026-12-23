@@ -2,53 +2,72 @@ import { FormEvent, useEffect, useState } from 'react';
 import AuthScreen from './components/AuthScreen';
 import Sidebar from './components/Sidebar';
 import MessagePane from './components/MessagePane';
+import ChatDialog from './components/ChatDialog';
 import {
   ChatMessage,
+  Conversation,
   User,
+  createDm,
+  createGroup,
+  fetchConversations,
   fetchMessages,
   getCurrentUser,
+  leaveGroup,
   loginUser,
   logoutUser,
   registerUser,
   sendMessage,
+  updateProfile,
 } from './lib/api';
 
 type AuthMode = 'login' | 'signup';
+type Modal = 'group' | 'dm' | 'settings' | null;
 
 const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
 
 function App() {
   const [user, setUser] = useState<User | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [active, setActive] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatError, setChatError] = useState('');
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [modal, setModal] = useState<Modal>(null);
+  const [modalError, setModalError] = useState('');
+  const [modalBusy, setModalBusy] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>(() =>
     window.location.pathname === '/register' ? 'signup' : 'login',
   );
   const [username, setUsername] = useState('');
+  const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
   const [busy, setBusy] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [search, setSearch] = useState('');
 
   useEffect(() => {
-    let active = true;
+    let mounted = true;
     void getCurrentUser()
       .then(current => {
-        if (active) setUser(current);
+        if (mounted && current) {
+          setUser(current);
+          setUsername(current.username);
+          setDisplayName(current.display_name);
+        }
       })
       .catch(error => {
-        if (active) {
+        if (mounted) {
           setAuthError(error instanceof Error ? error.message : 'Unable to check session.');
         }
       })
       .finally(() => {
-        if (active) setCheckingSession(false);
+        if (mounted) setCheckingSession(false);
       });
     return () => {
-      active = false;
+      mounted = false;
     };
   }, []);
 
@@ -73,6 +92,8 @@ function App() {
 
   useEffect(() => {
     if (!user) {
+      setConversations([]);
+      setActive(null);
       setMessages([]);
       return;
     }
@@ -80,7 +101,33 @@ function App() {
     let live = true;
     const load = async () => {
       try {
-        const list = await fetchMessages();
+        const list = await fetchConversations();
+        if (live) setConversations(list);
+      } catch (error) {
+        if (live) setChatError(error instanceof Error ? error.message : 'Failed to load conversations.');
+      }
+    };
+    void load();
+    const interval = window.setInterval(() => {
+      void load();
+    }, 5000);
+    return () => {
+      live = false;
+      window.clearInterval(interval);
+    };
+  }, [user]);
+
+  useEffect(() => {
+    if (!user || !active) {
+      setMessages([]);
+      return;
+    }
+
+    let live = true;
+    const activeId = active.id;
+    const load = async () => {
+      try {
+        const list = await fetchMessages(activeId);
         if (live) {
           setMessages(list);
           setChatError('');
@@ -101,7 +148,7 @@ function App() {
       live = false;
       window.clearInterval(interval);
     };
-  }, [user]);
+  }, [user, active]);
 
   function changeAuthMode(mode: AuthMode) {
     setAuthMode(mode);
@@ -135,6 +182,8 @@ function App() {
           ? await registerUser(normalizedUsername, password)
           : await loginUser(normalizedUsername, password);
       setUser(authenticated);
+      setUsername(authenticated.username);
+      setDisplayName(authenticated.display_name);
       setPassword('');
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : 'Authentication failed.');
@@ -145,13 +194,14 @@ function App() {
 
   async function handleSend(event: FormEvent) {
     event.preventDefault();
+    if (!active || sending) return;
     const body = draft.trim();
-    if (!body || sending) return;
+    if (!body) return;
 
     setSending(true);
     setChatError('');
     try {
-      const created = await sendMessage(body);
+      const created = await sendMessage(active.id, body);
       setDraft('');
       setMessages(prev => [...prev, created]);
     } catch (error) {
@@ -161,11 +211,95 @@ function App() {
     }
   }
 
+  async function handleCreateConversation(event: FormEvent) {
+    event.preventDefault();
+    if (!modal || modal === 'settings' || modalBusy) return;
+    setModalError('');
+
+    const form = new FormData(event.currentTarget as HTMLFormElement);
+    setModalBusy(true);
+    try {
+      let conversation: Conversation;
+      if (modal === 'dm') {
+        const target = String(form.get('target') || '').trim().replace(/^@+/, '').toLowerCase();
+        conversation = await createDm(target);
+      } else {
+        const name = String(form.get('name') || '').trim();
+        const members = String(form.get('members') || '')
+          .split(',')
+          .map(value => value.trim().replace(/^@+/, '').toLowerCase())
+          .filter(Boolean);
+        conversation = await createGroup(name, members);
+      }
+      const list = await fetchConversations();
+      setConversations(list);
+      setActive(list.find(c => c.id === conversation.id) || conversation);
+      setModal(null);
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to create conversation.');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleLeaveGroup() {
+    if (!active || !active.is_group) return;
+    setChatError('');
+    try {
+      await leaveGroup(active.id);
+      const list = await fetchConversations();
+      setConversations(list);
+      setActive(list[0] || null);
+    } catch (error) {
+      setChatError(error instanceof Error ? error.message : 'Failed to leave group.');
+    }
+  }
+
+  async function handleSaveSettings(event: FormEvent) {
+    event.preventDefault();
+    if (!user || modalBusy) return;
+    setModalError('');
+
+    const normalized = username.trim().toLowerCase();
+    if (!USERNAME_REGEX.test(normalized)) {
+      setModalError('Username must be 3–20 characters: letters, numbers, underscores.');
+      return;
+    }
+    if (!displayName.trim() || displayName.trim().length > 32) {
+      setModalError('Display name must be 1–32 characters.');
+      return;
+    }
+    if (password && password.length < 6) {
+      setModalError('Password must be at least 6 characters.');
+      return;
+    }
+
+    setModalBusy(true);
+    try {
+      const updated = await updateProfile({
+        username: normalized,
+        display_name: displayName.trim(),
+        ...(password ? { password } : {}),
+      });
+      setUser(updated);
+      setUsername(updated.username);
+      setDisplayName(updated.display_name);
+      setPassword('');
+      setModal(null);
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to save settings.');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
   async function handleLogout() {
     try {
       await logoutUser();
     } finally {
       setUser(null);
+      setConversations([]);
+      setActive(null);
       setMessages([]);
       setDraft('');
       setChatError('');
@@ -200,15 +334,53 @@ function App() {
     );
   }
 
+  const groups = conversations.filter(conversation => conversation.is_group);
+  const dms = conversations.filter(conversation => !conversation.is_group);
+  const title =
+    active && !active.is_group
+      ? active.members
+          .filter(member => member.user_id !== user.id)
+          .map(member => member.display_name || member.username)
+          .join(', ') || 'Direct message'
+      : active?.name || 'Choose a channel';
+
+  const openModal = (nextModal: Modal) => {
+    setModalError('');
+    if (nextModal === 'settings') {
+      setUsername(user.username);
+      setDisplayName(user.display_name);
+      setPassword('');
+    }
+    setModal(nextModal);
+  };
+
+  const goHome = () => {
+    setActive(null);
+    setMessages([]);
+    setChatError('');
+    setMobileOpen(false);
+  };
+
   return (
     <div className="app-shell">
       <Sidebar
+        groups={groups}
+        dms={dms}
+        active={active}
         user={user}
+        search={search}
+        setSearch={setSearch}
         mobileOpen={mobileOpen}
         setMobileOpen={setMobileOpen}
+        onSelect={setActive}
+        onHome={goHome}
+        onOpenModal={openModal}
         onLogout={handleLogout}
+        clearError={() => setModalError('')}
       />
       <MessagePane
+        active={active}
+        title={title}
         messages={messages}
         currentUsername={user.username}
         mobileOpen={mobileOpen}
@@ -216,9 +388,29 @@ function App() {
         draft={draft}
         setDraft={setDraft}
         onSend={handleSend}
+        onNewChat={() => openModal(active?.is_group ? 'group' : 'dm')}
+        onNewGroup={() => openModal('group')}
+        onNewDm={() => openModal('dm')}
+        onLeaveGroup={handleLeaveGroup}
         chatError={chatError}
         sending={sending}
       />
+      {modal && (
+        <ChatDialog
+          modal={modal}
+          setModal={setModal}
+          username={username}
+          setUsername={setUsername}
+          displayName={displayName}
+          setDisplayName={setDisplayName}
+          password={password}
+          setPassword={setPassword}
+          modalError={modalError}
+          busy={modalBusy}
+          onSaveSettings={handleSaveSettings}
+          onCreateConversation={handleCreateConversation}
+        />
+      )}
     </div>
   );
 }
