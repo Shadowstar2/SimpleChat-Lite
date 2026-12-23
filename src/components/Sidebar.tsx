@@ -52,6 +52,10 @@ export default function Sidebar({
         </a>
       </div>
       <div className="side-scroll">
+        <nav className="sidebar-legal-links" aria-label="Site information">
+          <a href="/terms">Terms</a>
+          <a href="/changelog">Changelog</a>
+        </nav>
         <section className="side-section">
           <div className="section-head">
             <span>DIRECT MESSAGES</span>
