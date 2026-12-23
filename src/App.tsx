@@ -200,7 +200,7 @@ function App() {
     void load();
     const interval = window.setInterval(() => {
       void load();
-    }, 3000);
+    }, 1000);
 
     return () => {
       live = false;
@@ -274,7 +274,13 @@ function App() {
 
     try {
       const created = await sendMessage(conversationId, body);
-      setMessages(prev => prev.map(msg => (msg.id === tempId ? created : msg)));
+      setMessages(prev => {
+        const alreadyInList = prev.some(msg => msg.id === created.id);
+        if (alreadyInList) {
+          return prev.filter(msg => msg.id !== tempId);
+        }
+        return prev.map(msg => (msg.id === tempId ? created : msg));
+      });
     } catch (error) {
       setMessages(prev => prev.filter(msg => msg.id !== tempId));
       setChatError(error instanceof Error ? error.message : 'Failed to send message.');

@@ -149,7 +149,6 @@ export default function MessagePane({
                 <article
                   className={`message ${mine ? 'mine' : ''}`}
                   key={message.id}
-                  style={message.pending ? { opacity: 0.65 } : undefined}
                 >
                   <div className="avatar message-avatar">
                     {(message.sender_display_name || message.sender_username).slice(0, 1).toUpperCase()}
@@ -158,14 +157,12 @@ export default function MessagePane({
                     <div className="message-by">
                       <strong>{senderName}</strong>
                       <span>
-                        {message.pending
-                          ? 'Sending…'
-                          : new Date(message.created_at).toLocaleTimeString([], {
-                              hour: 'numeric',
-                              minute: '2-digit',
-                            })}
+                        {new Date(message.created_at).toLocaleTimeString([], {
+                          hour: 'numeric',
+                          minute: '2-digit',
+                        })}
                       </span>
-                      {index === messages.length - 1 && !message.pending && <em>NEW</em>}
+                      {index === messages.length - 1 && <em>NEW</em>}
                     </div>
                     <p>{message.body}</p>
                   </div>
