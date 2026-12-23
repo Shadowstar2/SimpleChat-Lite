@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useRef } from 'react';
+import { FormEvent, useEffect, useLayoutEffect, useRef } from 'react';
 import { Hash, LogOut, Menu, MessageCircle, Plus, Send, Users } from 'lucide-react';
 import { ChatMessage, Conversation } from '../lib/api';
 
@@ -71,12 +71,17 @@ export default function MessagePane({
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
   const isAtBottomRef = useRef(true);
   const restoredForChatRef = useRef<string | null>(null);
+  const isInitialMountRef = useRef(true);
   const prevLastMessageIdRef = useRef<string | null>(null);
 
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     const el = messagesRef.current;
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior });
+    if (behavior === 'auto') {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      el.scrollTo({ top: el.scrollHeight, behavior });
+    }
   };
 
   const handleScroll = () => {
@@ -90,7 +95,7 @@ export default function MessagePane({
     }
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active) {
       restoredForChatRef.current = null;
       prevLastMessageIdRef.current = null;
@@ -111,14 +116,17 @@ export default function MessagePane({
 
       const el = messagesRef.current;
       let savedTop: number | null = null;
-      try {
-        const raw = sessionStorage.getItem(`scroll:${active.id}`);
-        if (raw !== null) {
-          const parsed = Number(raw);
-          if (Number.isFinite(parsed)) savedTop = parsed;
+      if (isInitialMountRef.current) {
+        isInitialMountRef.current = false;
+        try {
+          const raw = sessionStorage.getItem(`scroll:${active.id}`);
+          if (raw !== null) {
+            const parsed = Number(raw);
+            if (Number.isFinite(parsed)) savedTop = parsed;
+          }
+        } catch {
+          // Ignore storage errors
         }
-      } catch {
-        // Ignore storage errors
       }
 
       if (el && savedTop !== null) {
@@ -131,6 +139,8 @@ export default function MessagePane({
       return;
     }
 
+    isInitialMountRef.current = false;
+
     if (lastMessageId !== prevLastMessageIdRef.current) {
       prevLastMessageIdRef.current = lastMessageId;
       if (isAtBottomRef.current || lastMessage?.pending) {
@@ -142,14 +152,14 @@ export default function MessagePane({
 
   useEffect(() => {
     if (!active || !isAtBottomRef.current) return;
-    scrollToBottom('smooth');
+    scrollToBottom('auto');
   }, [draft]);
 
   useEffect(() => {
     if (!active || !composerWrapRef.current || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       if (isAtBottomRef.current) {
-        scrollToBottom('smooth');
+        scrollToBottom('auto');
       }
     });
     observer.observe(composerWrapRef.current);
