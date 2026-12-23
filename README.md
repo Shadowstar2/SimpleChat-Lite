@@ -1,20 +1,29 @@
-# SimpleChat v1.0.0
+# SimpleChat Lite v1.0.0
 
-A browser chat app for classmates, built with React, TypeScript, Vite, Tailwind CSS, Cloudflare Workers, and Supabase.
+A lightweight browser chat app for classmates, built with React, TypeScript, Vite, Tailwind CSS, Cloudflare Workers, and Cloudflare D1.
 
-## Supabase setup
+## Cloudflare D1 & Dashboard setup
 
-1. Create a Supabase project. In **SQL Editor**, run `supabase/migrations/202612220001_simplechat.sql` in full. The migration creates the tables, policies, grants, triggers, DM helper, and Realtime publication entries.
-2. In **Authentication → Providers → Google**, enable Google. Add the Google client ID and secret from Google Cloud Console. Add your Supabase callback URL (`https://<project-ref>.supabase.co/auth/v1/callback`) to Google’s authorized redirect URIs. Add your deployed app URL and `http://localhost:5173/auth/callback` to Supabase’s redirect URL allowlist.
-3. Copy `.env.example` to `.env` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. Copy `.dev.vars.example` to `.dev.vars` and set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`. Keep `.dev.vars` and `.env` private.
-4. Install dependencies with `npm install`, then run `npm run dev`. For local Worker API testing, run `npm run build` and `npx wrangler dev`; Vite serves the frontend in ordinary development mode.
+All configuration, D1 database creation, and secrets are managed in the Cloudflare Dashboard:
 
-## Deploy
+1. Create a Cloudflare D1 database named `simplechat-lite` in the Cloudflare Dashboard and run [`schema.sql`](./schema.sql) against it to create the `users`, `sessions`, and `messages` tables.
+2. Bind the D1 database to the `simplechat-lite` Worker as `DB` (matching [`wrangler.jsonc`](./wrangler.jsonc)).
+3. Add the `PASSWORD_PEPPER` secret in the Worker's **Settings → Variables and Secrets** in the Cloudflare Dashboard.
 
-Set the production `SUPABASE_URL` Worker variable and `SUPABASE_SERVICE_ROLE_KEY` secret (`npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY`), then run `npm run deploy`. Static assets come from `dist`, and the Worker serves `/api/*` endpoints with SPA fallback for browser routes.
+## Local development
 
-## Notes
+1. Install dependencies with `npm install`.
+2. Copy `.dev.vars.example` to `.dev.vars` and set `PASSWORD_PEPPER`. Keep `.dev.vars` private.
+3. Run `npm run build` to type-check and build `dist/`, then run `npx wrangler dev` to test the Worker and static assets locally (or `npm run dev` for Vite frontend development).
 
-Google and email/password accounts can set or change a password under profile settings, then use username/password login. The Worker resolves usernames through a service-role-only RPC and never returns account emails to the browser. Email confirmation behavior follows the Supabase project’s Auth settings. Voice calling and role-management UI are outside v1.0.0.
+## Architecture & Auth
 
-Username-only signup uses a deterministic address (`<username>@users.simplechat.local`) and requires Supabase email confirmations to be disabled because that address cannot receive mail. Users may provide a real email for standard Supabase confirmation. Username-only sign-in first tries the deterministic address, then uses the Worker lookup for accounts created with a real email.
+- **Username + password only**: Usernames are normalized to trimmed lowercase (`YangQi` and `yangqi` resolve to the same account) and must be 3–20 characters (`a-z`, `0-9`, `_`).
+- **Password hashing**: Uses the Web Crypto API (`PBKDF2` with SHA-256, 100,000 iterations, a random per-user 16-byte salt, and `PASSWORD_PEPPER`) with constant-time hash verification.
+- **Sessions**: Sign-up and sign-in issue a random session token stored as a SHA-256 hash in D1 `sessions` and sent to the browser in an `HttpOnly; SameSite=Lax; Path=/` cookie (`Secure` on HTTPS).
+- **API routes**:
+  - `POST /api/auth/register`
+  - `POST /api/auth/login`
+  - `POST /api/auth/logout`
+  - `GET /api/auth/me`
+  - `GET /api/messages` and `POST /api/messages` (session-protected; `sender_username` is derived from the authenticated session)
