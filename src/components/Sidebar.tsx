@@ -42,14 +42,14 @@ export default function Sidebar({
   return (
     <aside className={`sidebar ${mobileOpen ? 'open' : ''}`}>
       <div className="workspace">
-        <button className="workspace-home" onClick={onHome} aria-label="Go to SimpleChat home">
+        <a className="workspace-home" href="/" onClick={event => { event.preventDefault(); onHome(); }} aria-label="Go to SimpleChat home">
           <Brand className="workspace-logo" />
           <span>
             SimpleChat
             <small>lite</small>
           </span>
           <ChevronDown size={15} />
-        </button>
+        </a>
       </div>
       <div className="side-scroll">
         <section className="side-section">

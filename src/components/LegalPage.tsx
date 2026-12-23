@@ -1,4 +1,5 @@
 import { ArrowLeft } from 'lucide-react';
+import Brand from './Brand';
 
 type Page = 'terms' | 'changelog';
 
@@ -6,6 +7,16 @@ export default function LegalPage({ page }: { page: Page }) {
   const terms = page === 'terms';
   return (
     <main className="legal-page">
+      <nav className="legal-topnav" aria-label="Main navigation">
+        <a className="legal-brand" href="/" aria-label="SimpleChat Lite home">
+          <Brand className="legal-brand-logo" />
+          <span>SimpleChat <small>lite</small></span>
+        </a>
+        <div className="legal-toplinks">
+          <a className={terms ? 'active' : ''} href="/terms">Terms</a>
+          <a className={!terms ? 'active' : ''} href="/changelog">Changelog</a>
+        </div>
+      </nav>
       <article className="legal-card">
         <a className="legal-back" href="/" aria-label="Back to SimpleChat Lite">
           <ArrowLeft size={16} /> Back to SimpleChat Lite
