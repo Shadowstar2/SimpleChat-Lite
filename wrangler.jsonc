@@ -1,11 +1,17 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "simplechat",
+  "name": "simplechat-lite",
   "main": "worker/index.ts",
   "compatibility_date": "2025-01-01",
-  "assets": { "directory": "./dist", "not_found_handling": "single-page-application", "binding": "ASSETS" },
-  "vars": {
-    "SUPABASE_URL": "https://sphafwgiairpyejhlchq.supabase.co",
-    "SUPABASE_ANON_KEY": "sb_publishable_HHagWhrU9kwoPE5vEkfyOQ_tQgYPJVf"
-  }
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "simplechat-lite"
+    }
+  ]
 }
