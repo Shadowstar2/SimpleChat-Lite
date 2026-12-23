@@ -41,7 +41,7 @@ export default function AuthScreen({
             <Sparkles size={14} /> YOUR PEOPLE, IN ONE PLACE
           </div>
           <h1>{authMode === 'signup' ? 'Make yourself at home.' : 'Good to see you.'}</h1>
-          <p>Catch up with your classmates and keep the conversation going.</p>
+          <p>Sign in or create an account to join the conversation.</p>
         </div>
         <form onSubmit={onSubmit} className="stack" noValidate>
           <label>
@@ -107,7 +107,7 @@ export default function AuthScreen({
             </button>
           )}
         </div>
-        <small>By continuing, you agree to keep your class conversations kind.</small>
+        <small>By continuing, you agree to keep conversations respectful.</small>
       </div>
     </main>
   );

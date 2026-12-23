@@ -21,7 +21,7 @@ export default function Sidebar({ user, mobileOpen, setMobileOpen, onLogout }: S
           <Brand className="workspace-logo" />
           <span>
             SimpleChat
-            <small>your class space</small>
+            <small>lite</small>
           </span>
         </button>
       </div>

@@ -43,7 +43,7 @@ export default function MessagePane({
         </div>
         <div className="top-actions">
           <span className="secure-label">
-            <span className="online-dot" /> Class space
+            <span className="online-dot" /> Online
           </span>
         </div>
       </header>
@@ -101,7 +101,7 @@ export default function MessagePane({
             <Send size={17} />
           </button>
         </form>
-        <div className="composer-hint">Be thoughtful. Your classmates are here.</div>
+        <div className="composer-hint">Press Enter to send.</div>
       </div>
 
       <footer className="version">

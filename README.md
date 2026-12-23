@@ -1,6 +1,6 @@
 # SimpleChat Lite v1.0.0
 
-A lightweight browser chat app for classmates, built with React, TypeScript, Vite, Tailwind CSS, Cloudflare Workers, and Cloudflare D1.
+A lightweight browser chat app built with React, TypeScript, Vite, Tailwind CSS, Cloudflare Workers, and Cloudflare D1.
 
 ## Cloudflare D1 & Dashboard setup
 
