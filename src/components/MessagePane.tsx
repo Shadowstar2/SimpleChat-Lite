@@ -70,7 +70,7 @@ export default function MessagePane({
   const messagesRef = useRef<HTMLDivElement | null>(null);
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
   const isAtBottomRef = useRef(true);
-  const prevActiveIdRef = useRef<string | null>(null);
+  const restoredForChatRef = useRef<string | null>(null);
   const prevLastMessageIdRef = useRef<string | null>(null);
 
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
@@ -81,13 +81,18 @@ export default function MessagePane({
 
   const handleScroll = () => {
     const el = messagesRef.current;
-    if (!el) return;
+    if (!el || !active) return;
     isAtBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+    try {
+      sessionStorage.setItem(`scroll:${active.id}`, String(el.scrollTop));
+    } catch {
+      // Ignore storage errors
+    }
   };
 
   useEffect(() => {
     if (!active) {
-      prevActiveIdRef.current = null;
+      restoredForChatRef.current = null;
       prevLastMessageIdRef.current = null;
       return;
     }
@@ -95,11 +100,34 @@ export default function MessagePane({
     const lastMessage = messages[messages.length - 1];
     const lastMessageId = lastMessage?.id ?? null;
 
-    if (prevActiveIdRef.current !== active.id) {
-      prevActiveIdRef.current = active.id;
+    if (restoredForChatRef.current !== active.id) {
+      if (messages.length === 0) {
+        prevLastMessageIdRef.current = null;
+        return;
+      }
+
+      restoredForChatRef.current = active.id;
       prevLastMessageIdRef.current = lastMessageId;
-      isAtBottomRef.current = true;
-      scrollToBottom('auto');
+
+      const el = messagesRef.current;
+      let savedTop: number | null = null;
+      try {
+        const raw = sessionStorage.getItem(`scroll:${active.id}`);
+        if (raw !== null) {
+          const parsed = Number(raw);
+          if (Number.isFinite(parsed)) savedTop = parsed;
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
+      if (el && savedTop !== null) {
+        el.scrollTop = savedTop;
+        isAtBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+      } else {
+        isAtBottomRef.current = true;
+        scrollToBottom('auto');
+      }
       return;
     }
 
