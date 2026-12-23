@@ -27,6 +27,7 @@ export type ChatMessage = {
   sender_display_name: string;
   body: string;
   created_at: string;
+  pending?: boolean;
 };
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {

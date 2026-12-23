@@ -33,7 +33,6 @@ function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatError, setChatError] = useState('');
   const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
   const [modal, setModal] = useState<Modal>(null);
   const [modalError, setModalError] = useState('');
   const [modalBusy, setModalBusy] = useState(false);
@@ -129,7 +128,10 @@ function App() {
       try {
         const list = await fetchMessages(activeId);
         if (live) {
-          setMessages(list);
+          setMessages(prev => {
+            const pending = prev.filter(msg => msg.pending && msg.conversation_id === activeId);
+            return [...list, ...pending];
+          });
           setChatError('');
         }
       } catch (error) {
@@ -194,20 +196,32 @@ function App() {
 
   async function handleSend(event: FormEvent) {
     event.preventDefault();
-    if (!active || sending) return;
+    if (!active || !user) return;
     const body = draft.trim();
     if (!body) return;
 
-    setSending(true);
+    const conversationId = active.id;
+    const tempId = `temp-${crypto.randomUUID()}`;
+    const optimisticMessage: ChatMessage = {
+      id: tempId,
+      conversation_id: conversationId,
+      sender_username: user.username,
+      sender_display_name: user.display_name,
+      body,
+      created_at: new Date().toISOString(),
+      pending: true,
+    };
+
+    setDraft('');
     setChatError('');
+    setMessages(prev => [...prev, optimisticMessage]);
+
     try {
-      const created = await sendMessage(active.id, body);
-      setDraft('');
-      setMessages(prev => [...prev, created]);
+      const created = await sendMessage(conversationId, body);
+      setMessages(prev => prev.map(msg => (msg.id === tempId ? created : msg)));
     } catch (error) {
+      setMessages(prev => prev.filter(msg => msg.id !== tempId));
       setChatError(error instanceof Error ? error.message : 'Failed to send message.');
-    } finally {
-      setSending(false);
     }
   }
 
@@ -393,7 +407,6 @@ function App() {
         onNewDm={() => openModal('dm')}
         onLeaveGroup={handleLeaveGroup}
         chatError={chatError}
-        sending={sending}
       />
       {modal && (
         <ChatDialog

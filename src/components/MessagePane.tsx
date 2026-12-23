@@ -9,10 +9,9 @@ type MessageInputProps = {
   setDraft: (draft: string) => void;
   onSubmit: (event: FormEvent) => void;
   onNewChat: () => void;
-  sending: boolean;
 };
 
-export function MessageInput({ active, title, draft, setDraft, onSubmit, onNewChat, sending }: MessageInputProps) {
+export function MessageInput({ active, title, draft, setDraft, onSubmit, onNewChat }: MessageInputProps) {
   return (
     <div className="composer-wrap">
       <form className="composer" onSubmit={onSubmit}>
@@ -26,7 +25,7 @@ export function MessageInput({ active, title, draft, setDraft, onSubmit, onNewCh
           aria-label="Message"
           maxLength={2000}
         />
-        <button className="send-button" disabled={!draft.trim() || sending} title="Send message">
+        <button className="send-button" disabled={!draft.trim()} title="Send message">
           <Send size={17} />
         </button>
       </form>
@@ -50,7 +49,6 @@ type MessagePaneProps = {
   onNewDm: () => void;
   onLeaveGroup: () => void;
   chatError: string;
-  sending: boolean;
 };
 
 export default function MessagePane({
@@ -68,7 +66,6 @@ export default function MessagePane({
   onNewDm,
   onLeaveGroup,
   chatError,
-  sending,
 }: MessagePaneProps) {
   return (
     <main className="chat">
@@ -125,7 +122,11 @@ export default function MessagePane({
               const mine = message.sender_username === currentUsername;
               const senderName = mine ? 'You' : message.sender_display_name || `@${message.sender_username}`;
               return (
-                <article className={`message ${mine ? 'mine' : ''}`} key={message.id}>
+                <article
+                  className={`message ${mine ? 'mine' : ''}`}
+                  key={message.id}
+                  style={message.pending ? { opacity: 0.65 } : undefined}
+                >
                   <div className="avatar message-avatar">
                     {(message.sender_display_name || message.sender_username).slice(0, 1).toUpperCase()}
                   </div>
@@ -133,12 +134,14 @@ export default function MessagePane({
                     <div className="message-by">
                       <strong>{senderName}</strong>
                       <span>
-                        {new Date(message.created_at).toLocaleTimeString([], {
-                          hour: 'numeric',
-                          minute: '2-digit',
-                        })}
+                        {message.pending
+                          ? 'Sending…'
+                          : new Date(message.created_at).toLocaleTimeString([], {
+                              hour: 'numeric',
+                              minute: '2-digit',
+                            })}
                       </span>
-                      {index === messages.length - 1 && <em>NEW</em>}
+                      {index === messages.length - 1 && !message.pending && <em>NEW</em>}
                     </div>
                     <p>{message.body}</p>
                   </div>
@@ -153,7 +156,6 @@ export default function MessagePane({
             setDraft={setDraft}
             onSubmit={onSend}
             onNewChat={onNewChat}
-            sending={sending}
           />
         </>
       ) : (
