@@ -1,5 +1,5 @@
 import { FormEvent } from 'react';
-import { Hash, Menu, Send } from 'lucide-react';
+import { Menu, MessageCircle, Send } from 'lucide-react';
 import { ChatMessage } from '../lib/api';
 
 type MessagePaneProps = {
@@ -37,8 +37,8 @@ export default function MessagePane({
           <Menu size={19} />
         </button>
         <div className="channel-title">
-          <Hash size={19} />
-          <strong>general</strong>
+          <MessageCircle size={18} />
+          <strong>SimpleChat Lite</strong>
           <span className="online-dot" />
         </div>
         <div className="top-actions">
@@ -57,12 +57,10 @@ export default function MessagePane({
         {messages.length === 0 && (
           <div className="welcome-channel">
             <div className="welcome-icon">
-              <Hash />
+              <MessageCircle />
             </div>
             <h2>A fresh start.</h2>
-            <p>
-              This is the beginning of <b>#general</b>. Share the first thought.
-            </p>
+            <p>Every good conversation starts somewhere. Share the first thought.</p>
           </div>
         )}
         {messages.map((message, index) => {
@@ -95,7 +93,7 @@ export default function MessagePane({
           <input
             value={draft}
             onChange={event => setDraft(event.target.value)}
-            placeholder="Message #general"
+            placeholder="Write a message"
             aria-label="Message"
             maxLength={2000}
           />

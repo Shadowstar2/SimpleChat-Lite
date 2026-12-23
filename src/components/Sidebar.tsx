@@ -1,4 +1,4 @@
-import { Hash, LogOut } from 'lucide-react';
+import { LogOut } from 'lucide-react';
 import { User } from '../lib/api';
 import Brand from './Brand';
 
@@ -26,19 +26,7 @@ export default function Sidebar({ user, mobileOpen, setMobileOpen, onLogout }: S
         </button>
       </div>
       <div className="side-scroll">
-        <section className="side-section">
-          <div className="section-head">
-            <span>CHANNELS</span>
-          </div>
-          <button
-            type="button"
-            className="nav-item selected"
-            onClick={() => setMobileOpen(false)}
-          >
-            <Hash size={16} />
-            <span>general</span>
-          </button>
-        </section>
+        <div className="side-empty">Signed in as @{user.username}.</div>
       </div>
       <div className="user-panel">
         <div className="avatar">{user.username.slice(0, 1).toUpperCase()}</div>
