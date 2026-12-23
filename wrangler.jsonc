@@ -11,7 +11,8 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "simplechat-lite"
+      "database_name": "simplechat-lite-db",
+      "database_id": "072c3a4f-58fa-4e23-b041-e61ed433278a"
     }
   ]
 }
