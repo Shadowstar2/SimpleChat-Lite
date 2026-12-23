@@ -180,6 +180,7 @@ function App() {
 
     let live = true;
     const activeId = active.id;
+    setMessages([]);
     const load = async () => {
       try {
         const list = await fetchMessages(activeId);
@@ -435,6 +436,7 @@ function App() {
 
   const selectConversation = (conversation: Conversation | null, replace = false) => {
     setActive(conversation);
+    setMessages([]);
     setChatError('');
     syncChatUrl(conversation?.id ?? null, replace);
   };

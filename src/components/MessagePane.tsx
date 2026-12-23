@@ -106,7 +106,7 @@ export default function MessagePane({
     const lastMessageId = lastMessage?.id ?? null;
 
     if (restoredForChatRef.current !== active.id) {
-      if (messages.length === 0) {
+      if (messages.length === 0 || messages[0]?.conversation_id !== active.id) {
         prevLastMessageIdRef.current = null;
         return;
       }
