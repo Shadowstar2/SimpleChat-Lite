@@ -1,4 +1,4 @@
-import { FormEvent } from 'react';
+import { FormEvent, useEffect, useRef } from 'react';
 import { Hash, LogOut, Menu, MessageCircle, Plus, Send, Users } from 'lucide-react';
 import { ChatMessage, Conversation } from '../lib/api';
 
@@ -67,6 +67,30 @@ export default function MessagePane({
   onLeaveGroup,
   chatError,
 }: MessagePaneProps) {
+  const messagesRef = useRef<HTMLDivElement | null>(null);
+  const composerWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const scrollToBottom = () => {
+    const el = messagesRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  };
+
+  useEffect(() => {
+    if (!active) return;
+    scrollToBottom();
+  }, [active?.id, messages, draft]);
+
+  useEffect(() => {
+    if (!active || !composerWrapRef.current || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      scrollToBottom();
+    });
+    observer.observe(composerWrapRef.current);
+    return () => observer.disconnect();
+  }, [active?.id]);
+
   return (
     <main className="chat">
       <header className="topbar">
@@ -97,7 +121,7 @@ export default function MessagePane({
 
       {active ? (
         <>
-          <div className="messages" key={active.id}>
+          <div className="messages" ref={messagesRef} key={active.id}>
             {chatError && (
               <div className="notice" role="alert">
                 {chatError}
@@ -149,14 +173,16 @@ export default function MessagePane({
               );
             })}
           </div>
-          <MessageInput
-            active={active}
-            title={title}
-            draft={draft}
-            setDraft={setDraft}
-            onSubmit={onSend}
-            onNewChat={onNewChat}
-          />
+          <div ref={composerWrapRef}>
+            <MessageInput
+              active={active}
+              title={title}
+              draft={draft}
+              setDraft={setDraft}
+              onSubmit={onSend}
+              onNewChat={onNewChat}
+            />
+          </div>
         </>
       ) : (
         <div className="no-channel">

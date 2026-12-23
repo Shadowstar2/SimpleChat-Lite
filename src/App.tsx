@@ -25,10 +25,32 @@ type Modal = 'group' | 'dm' | 'settings' | null;
 
 const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
 
+function getChatParam(): string | null {
+  return new URLSearchParams(window.location.search).get('chat');
+}
+
+function syncChatUrl(conversationId: string | null, replace = false) {
+  const url = new URL(window.location.href);
+  if (conversationId) {
+    url.searchParams.set('chat', conversationId);
+  } else {
+    url.searchParams.delete('chat');
+  }
+  const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+  const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (currentUrl === nextUrl) return;
+  if (replace) {
+    window.history.replaceState({}, document.title, nextUrl);
+  } else {
+    window.history.pushState({}, document.title, nextUrl);
+  }
+}
+
 function App() {
   const [user, setUser] = useState<User | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [conversationsLoaded, setConversationsLoaded] = useState(false);
   const [active, setActive] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatError, setChatError] = useState('');
@@ -72,26 +94,42 @@ function App() {
 
   useEffect(() => {
     const onPopState = () => {
-      if (window.location.pathname === '/register') {
-        setAuthMode('signup');
-      } else {
-        setAuthMode('login');
+      if (!user) {
+        if (window.location.pathname === '/register') {
+          setAuthMode('signup');
+        } else {
+          setAuthMode('login');
+        }
+        setAuthError('');
+        return;
       }
-      setAuthError('');
+      if (!conversationsLoaded) return;
+      const chatParam = getChatParam();
+      if (!chatParam) {
+        setActive(null);
+        setChatError('');
+        return;
+      }
+      const match = conversations.find(c => c.id === chatParam) ?? null;
+      setActive(match);
+      setChatError('');
+      if (!match) syncChatUrl(null, true);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [user, conversations, conversationsLoaded]);
 
   useEffect(() => {
     if (user && (window.location.pathname === '/login' || window.location.pathname === '/register')) {
-      window.history.replaceState({}, document.title, '/');
+      const chatParam = getChatParam();
+      window.history.replaceState({}, document.title, chatParam ? `/?chat=${encodeURIComponent(chatParam)}` : '/');
     }
   }, [user]);
 
   useEffect(() => {
     if (!user) {
       setConversations([]);
+      setConversationsLoaded(false);
       setActive(null);
       setMessages([]);
       return;
@@ -101,7 +139,10 @@ function App() {
     const load = async () => {
       try {
         const list = await fetchConversations();
-        if (live) setConversations(list);
+        if (live) {
+          setConversations(list);
+          setConversationsLoaded(true);
+        }
       } catch (error) {
         if (live) setChatError(error instanceof Error ? error.message : 'Failed to load conversations.');
       }
@@ -115,6 +156,21 @@ function App() {
       window.clearInterval(interval);
     };
   }, [user]);
+
+  useEffect(() => {
+    if (!user || !conversationsLoaded) return;
+    const chatParam = getChatParam();
+    if (!chatParam) return;
+    const match = conversations.find(c => c.id === chatParam);
+    if (match) {
+      if (active?.id !== match.id) {
+        setActive(match);
+      }
+    } else {
+      setActive(null);
+      syncChatUrl(null, true);
+    }
+  }, [user, conversationsLoaded, conversations]);
 
   useEffect(() => {
     if (!user || !active) {
@@ -247,7 +303,8 @@ function App() {
       }
       const list = await fetchConversations();
       setConversations(list);
-      setActive(list.find(c => c.id === conversation.id) || conversation);
+      const selected = list.find(c => c.id === conversation.id) || conversation;
+      selectConversation(selected);
       setModal(null);
     } catch (error) {
       setModalError(error instanceof Error ? error.message : 'Failed to create conversation.');
@@ -263,7 +320,7 @@ function App() {
       await leaveGroup(active.id);
       const list = await fetchConversations();
       setConversations(list);
-      setActive(list[0] || null);
+      selectConversation(list[0] || null, true);
     } catch (error) {
       setChatError(error instanceof Error ? error.message : 'Failed to leave group.');
     }
@@ -313,11 +370,13 @@ function App() {
     } finally {
       setUser(null);
       setConversations([]);
+      setConversationsLoaded(false);
       setActive(null);
       setMessages([]);
       setDraft('');
       setChatError('');
       setMobileOpen(false);
+      syncChatUrl(null, true);
     }
   }
 
@@ -368,11 +427,18 @@ function App() {
     setModal(nextModal);
   };
 
+  const selectConversation = (conversation: Conversation | null, replace = false) => {
+    setActive(conversation);
+    setChatError('');
+    syncChatUrl(conversation?.id ?? null, replace);
+  };
+
   const goHome = () => {
     setActive(null);
     setMessages([]);
     setChatError('');
     setMobileOpen(false);
+    syncChatUrl(null);
   };
 
   return (
@@ -386,7 +452,7 @@ function App() {
         setSearch={setSearch}
         mobileOpen={mobileOpen}
         setMobileOpen={setMobileOpen}
-        onSelect={setActive}
+        onSelect={conversation => selectConversation(conversation)}
         onHome={goHome}
         onOpenModal={openModal}
         onLogout={handleLogout}
