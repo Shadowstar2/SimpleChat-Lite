@@ -69,23 +69,60 @@ export default function MessagePane({
 }: MessagePaneProps) {
   const messagesRef = useRef<HTMLDivElement | null>(null);
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
+  const isAtBottomRef = useRef(true);
+  const prevActiveIdRef = useRef<string | null>(null);
+  const prevLastMessageIdRef = useRef<string | null>(null);
 
-  const scrollToBottom = () => {
+  const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     const el = messagesRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-    }
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  };
+
+  const handleScroll = () => {
+    const el = messagesRef.current;
+    if (!el) return;
+    isAtBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
   };
 
   useEffect(() => {
-    if (!active) return;
-    scrollToBottom();
-  }, [active?.id, messages, draft]);
+    if (!active) {
+      prevActiveIdRef.current = null;
+      prevLastMessageIdRef.current = null;
+      return;
+    }
+
+    const lastMessage = messages[messages.length - 1];
+    const lastMessageId = lastMessage?.id ?? null;
+
+    if (prevActiveIdRef.current !== active.id) {
+      prevActiveIdRef.current = active.id;
+      prevLastMessageIdRef.current = lastMessageId;
+      isAtBottomRef.current = true;
+      scrollToBottom('auto');
+      return;
+    }
+
+    if (lastMessageId !== prevLastMessageIdRef.current) {
+      prevLastMessageIdRef.current = lastMessageId;
+      if (isAtBottomRef.current || lastMessage?.pending) {
+        isAtBottomRef.current = true;
+        scrollToBottom('smooth');
+      }
+    }
+  }, [active?.id, messages]);
+
+  useEffect(() => {
+    if (!active || !isAtBottomRef.current) return;
+    scrollToBottom('smooth');
+  }, [draft]);
 
   useEffect(() => {
     if (!active || !composerWrapRef.current || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      scrollToBottom();
+      if (isAtBottomRef.current) {
+        scrollToBottom('smooth');
+      }
     });
     observer.observe(composerWrapRef.current);
     return () => observer.disconnect();
@@ -121,7 +158,7 @@ export default function MessagePane({
 
       {active ? (
         <>
-          <div className="messages" ref={messagesRef} key={active.id}>
+          <div className="messages" ref={messagesRef} onScroll={handleScroll} key={active.id}>
             {chatError && (
               <div className="notice" role="alert">
                 {chatError}
