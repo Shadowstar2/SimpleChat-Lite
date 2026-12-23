@@ -108,6 +108,10 @@ export default function AuthScreen({
           )}
         </div>
         <small>By continuing, you agree to keep conversations respectful.</small>
+        <nav className="legal-links" aria-label="Site information">
+          <a href="/terms">Terms</a>
+          <a href="/changelog">Changelog</a>
+        </nav>
       </div>
     </main>
   );
