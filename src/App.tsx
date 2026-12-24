@@ -72,6 +72,7 @@ function App() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [search, setSearch] = useState('');
   const messageCacheRef = useRef<Record<string, ChatMessage[]>>({});
+  const resetMessageBackoffRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -160,16 +161,23 @@ function App() {
     };
     void load();
     const interval = window.setInterval(() => {
-      void load();
-    }, 5000);
+      if (document.visibilityState === 'visible') {
+        void load();
+      }
+    }, 20000);
     const onVisible = () => {
       if (document.visibilityState === 'visible') void load();
     };
+    const onFocus = () => {
+      void load();
+    };
     document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocus);
     return () => {
       live = false;
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
     };
   }, [user]);
 
@@ -194,8 +202,11 @@ function App() {
       return;
     }
 
+    const BACKOFF_MS = [1000, 1500, 2500, 4000, 5000];
     let live = true;
     let inFlight = false;
+    let idleStep = 0;
+    let timerId: number | null = null;
     const activeId = active.id;
     const controller = new AbortController();
     const cached = messageCacheRef.current[activeId] ?? [];
@@ -242,8 +253,24 @@ function App() {
       return [...updatedExisting, ...newMessages];
     };
 
+    const clearTimer = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      clearTimer();
+      if (!live || document.visibilityState === 'hidden') return;
+      timerId = window.setTimeout(() => {
+        void load();
+      }, BACKOFF_MS[idleStep]);
+    };
+
     const load = async () => {
-      if (inFlight) return;
+      if (!live || inFlight) return;
+      clearTimer();
       inFlight = true;
       const isIncremental = lastCursor !== null;
       try {
@@ -257,8 +284,11 @@ function App() {
         setChatError('');
 
         if (isIncremental && list.length === 0) {
+          idleStep = Math.min(idleStep + 1, BACKOFF_MS.length - 1);
           return;
         }
+
+        idleStep = 0;
 
         const nextCursor = computeCursor(list);
         if (nextCursor) {
@@ -296,17 +326,26 @@ function App() {
         }
       } finally {
         inFlight = false;
+        scheduleNext();
       }
     };
 
+    resetMessageBackoffRef.current = () => {
+      idleStep = 0;
+      scheduleNext();
+    };
+
     void load();
-    const interval = window.setInterval(() => {
-      void load();
-    }, 1000);
     const onVisible = () => {
-      if (document.visibilityState === 'visible') void load();
+      if (document.visibilityState === 'visible') {
+        idleStep = 0;
+        void load();
+      } else {
+        clearTimer();
+      }
     };
     const onFocus = () => {
+      idleStep = 0;
       void load();
     };
     document.addEventListener('visibilitychange', onVisible);
@@ -314,8 +353,9 @@ function App() {
 
     return () => {
       live = false;
+      resetMessageBackoffRef.current = null;
+      clearTimer();
       controller.abort();
-      window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onFocus);
     };
@@ -408,6 +448,7 @@ function App() {
         }
         return prev.map(msg => (msg.id === tempId ? created : msg));
       });
+      resetMessageBackoffRef.current?.();
     } catch (error) {
       setMessages(prev => prev.filter(msg => msg.id !== tempId));
       setChatError(error instanceof Error ? error.message : 'Failed to send message.');
@@ -451,6 +492,7 @@ function App() {
       if (messageCacheRef.current[conversationId]) {
         messageCacheRef.current[conversationId] = applySaved(messageCacheRef.current[conversationId]);
       }
+      resetMessageBackoffRef.current?.();
     } catch (error) {
       setMessages(prevMessages);
       if (prevCached) {
@@ -486,6 +528,7 @@ function App() {
 
     try {
       await deleteMessage(messageId);
+      resetMessageBackoffRef.current?.();
     } catch (error) {
       setMessages(prevMessages);
       if (prevCached) {
