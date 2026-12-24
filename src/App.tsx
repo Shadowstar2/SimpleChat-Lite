@@ -9,6 +9,8 @@ import {
   User,
   createDm,
   createGroup,
+  deleteMessage,
+  editMessage,
   fetchConversations,
   fetchMessages,
   getCurrentUser,
@@ -55,6 +57,7 @@ function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatError, setChatError] = useState('');
   const [draft, setDraft] = useState('');
+  const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
   const [modal, setModal] = useState<Modal>(null);
   const [modalError, setModalError] = useState('');
   const [modalBusy, setModalBusy] = useState(false);
@@ -133,6 +136,7 @@ function App() {
       setConversationsLoaded(false);
       setActive(null);
       setMessages([]);
+      setReplyingTo(null);
       messageCacheRef.current = {};
       return;
     }
@@ -195,22 +199,58 @@ function App() {
     const activeId = active.id;
     const controller = new AbortController();
     const cached = messageCacheRef.current[activeId] ?? [];
-    let lastConfirmed: { created_at: string; id: string } | null =
-      cached.length > 0
-        ? { created_at: cached[cached.length - 1].created_at, id: cached[cached.length - 1].id }
-        : null;
+
+    const computeCursor = (list: ChatMessage[]): { updated_at: string; id: string } | null => {
+      if (list.length === 0) return null;
+      let latest = list[0];
+      for (const item of list) {
+        const itemTs = item.updated_at || item.created_at;
+        const latestTs = latest.updated_at || latest.created_at;
+        if (itemTs > latestTs || (itemTs === latestTs && item.id > latest.id)) {
+          latest = item;
+        }
+      }
+      return { updated_at: latest.updated_at || latest.created_at, id: latest.id };
+    };
+
+    let lastCursor: { updated_at: string; id: string } | null = computeCursor(cached);
 
     setMessages(cached);
+
+    const mergeIncoming = (current: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] => {
+      const byId = new Map(incoming.map(msg => [msg.id, msg]));
+      const deletedIds = new Set(incoming.filter(msg => Boolean(msg.deleted_at)).map(msg => msg.id));
+
+      const updatedExisting = current
+        .filter(msg => !deletedIds.has(msg.id))
+        .map(msg => {
+          const updated = byId.get(msg.id);
+          let next = updated && !updated.deleted_at ? updated : msg;
+          if (next.reply_to && deletedIds.has(next.reply_to.id)) {
+            next = { ...next, reply_to: { ...next.reply_to, body: '', deleted: true } };
+          } else if (next.reply_to && byId.has(next.reply_to.id)) {
+            const target = byId.get(next.reply_to.id)!;
+            if (!target.deleted_at) {
+              next = { ...next, reply_to: { ...next.reply_to, body: target.body } };
+            }
+          }
+          return next;
+        });
+
+      const existingIds = new Set(updatedExisting.map(msg => msg.id));
+      const newMessages = incoming.filter(msg => !msg.deleted_at && !existingIds.has(msg.id));
+      return [...updatedExisting, ...newMessages];
+    };
 
     const load = async () => {
       if (inFlight) return;
       inFlight = true;
-      const isIncremental = lastConfirmed !== null;
+      const isIncremental = lastCursor !== null;
       try {
         const list = await fetchMessages(
           activeId,
-          lastConfirmed
-            ? { after: lastConfirmed.created_at, afterId: lastConfirmed.id, signal: controller.signal }
+          lastCursor
+            ? { after: lastCursor.updated_at, afterId: lastCursor.id, signal: controller.signal }
             : { signal: controller.signal },
         );
         if (!live) return;
@@ -220,27 +260,26 @@ function App() {
           return;
         }
 
-        if (list.length > 0) {
-          const newest = list[list.length - 1];
-          lastConfirmed = { created_at: newest.created_at, id: newest.id };
+        const nextCursor = computeCursor(list);
+        if (nextCursor) {
+          if (
+            !lastCursor ||
+            nextCursor.updated_at > lastCursor.updated_at ||
+            (nextCursor.updated_at === lastCursor.updated_at && nextCursor.id > lastCursor.id)
+          ) {
+            lastCursor = nextCursor;
+          }
         }
 
         if (isIncremental) {
           const prevCached = messageCacheRef.current[activeId] ?? [];
-          const seenIds = new Set(prevCached.map(msg => msg.id));
-          const added = list.filter(msg => !seenIds.has(msg.id));
-          if (added.length === 0) return;
-
-          const nextCached = [...prevCached, ...added].slice(-200);
-          messageCacheRef.current[activeId] = nextCached;
+          messageCacheRef.current[activeId] = mergeIncoming(prevCached, list).slice(-200);
 
           setMessages(prev => {
-            const addedIds = new Set(added.map(msg => msg.id));
-            const existingIds = new Set(prev.map(msg => msg.id));
-            const pending = prev.filter(msg => msg.pending && msg.conversation_id === activeId && !addedIds.has(msg.id));
+            const incomingIds = new Set(list.map(msg => msg.id));
+            const pending = prev.filter(msg => msg.pending && msg.conversation_id === activeId && !incomingIds.has(msg.id));
             const confirmed = prev.filter(msg => !msg.pending);
-            const newConfirmed = added.filter(msg => !existingIds.has(msg.id));
-            return [...confirmed, ...newConfirmed, ...pending];
+            return [...mergeIncoming(confirmed, list), ...pending];
           });
         } else {
           messageCacheRef.current[activeId] = list;
@@ -331,6 +370,7 @@ function App() {
     if (!body) return;
 
     const conversationId = active.id;
+    const replyTarget = replyingTo && replyingTo.conversation_id === conversationId ? replyingTo : null;
     const tempId = `temp-${crypto.randomUUID()}`;
     const optimisticMessage: ChatMessage = {
       id: tempId,
@@ -338,16 +378,25 @@ function App() {
       sender_username: user.username,
       sender_display_name: user.display_name,
       body,
+      reply_to: replyTarget
+        ? {
+            id: replyTarget.id,
+            sender_username: replyTarget.sender_username,
+            sender_display_name: replyTarget.sender_display_name,
+            body: replyTarget.body,
+          }
+        : null,
       created_at: new Date().toISOString(),
       pending: true,
     };
 
     setDraft('');
+    setReplyingTo(null);
     setChatError('');
     setMessages(prev => [...prev, optimisticMessage]);
 
     try {
-      const created = await sendMessage(conversationId, body);
+      const created = await sendMessage(conversationId, body, replyTarget?.id);
       const cached = messageCacheRef.current[conversationId];
       if (cached && !cached.some(msg => msg.id === created.id)) {
         messageCacheRef.current[conversationId] = [...cached, created].slice(-200);
@@ -362,6 +411,87 @@ function App() {
     } catch (error) {
       setMessages(prev => prev.filter(msg => msg.id !== tempId));
       setChatError(error instanceof Error ? error.message : 'Failed to send message.');
+    }
+  }
+
+  async function handleEditMessage(messageId: string, nextBody: string) {
+    if (!active) return;
+    const conversationId = active.id;
+    const trimmed = nextBody.trim();
+    if (!trimmed) return;
+
+    const prevMessages = messages;
+    const prevCached = messageCacheRef.current[conversationId];
+    const optimisticEditedAt = new Date().toISOString();
+
+    const applyEdit = (list: ChatMessage[]) =>
+      list.map(msg => {
+        let updated = msg.id === messageId ? { ...msg, body: trimmed, edited_at: optimisticEditedAt } : msg;
+        if (updated.reply_to?.id === messageId) {
+          updated = { ...updated, reply_to: { ...updated.reply_to, body: trimmed } };
+        }
+        return updated;
+      });
+
+    setChatError('');
+    setMessages(applyEdit);
+    if (prevCached) {
+      messageCacheRef.current[conversationId] = applyEdit(prevCached);
+    }
+
+    try {
+      const saved = await editMessage(messageId, trimmed);
+      const applySaved = (list: ChatMessage[]) =>
+        list.map(msg =>
+          msg.id === messageId
+            ? { ...msg, body: saved.body, edited_at: saved.edited_at, updated_at: saved.updated_at }
+            : msg,
+        );
+      setMessages(applySaved);
+      if (messageCacheRef.current[conversationId]) {
+        messageCacheRef.current[conversationId] = applySaved(messageCacheRef.current[conversationId]);
+      }
+    } catch (error) {
+      setMessages(prevMessages);
+      if (prevCached) {
+        messageCacheRef.current[conversationId] = prevCached;
+      }
+      setChatError(error instanceof Error ? error.message : 'Failed to edit message.');
+    }
+  }
+
+  async function handleDeleteMessage(messageId: string) {
+    if (!active) return;
+    const conversationId = active.id;
+    const prevMessages = messages;
+    const prevCached = messageCacheRef.current[conversationId];
+
+    const applyDelete = (list: ChatMessage[]) =>
+      list
+        .filter(msg => msg.id !== messageId)
+        .map(msg =>
+          msg.reply_to?.id === messageId
+            ? { ...msg, reply_to: { ...msg.reply_to, body: '', deleted: true } }
+            : msg,
+        );
+
+    if (replyingTo?.id === messageId) {
+      setReplyingTo(null);
+    }
+    setChatError('');
+    setMessages(applyDelete);
+    if (prevCached) {
+      messageCacheRef.current[conversationId] = applyDelete(prevCached);
+    }
+
+    try {
+      await deleteMessage(messageId);
+    } catch (error) {
+      setMessages(prevMessages);
+      if (prevCached) {
+        messageCacheRef.current[conversationId] = prevCached;
+      }
+      setChatError(error instanceof Error ? error.message : 'Failed to delete message.');
     }
   }
 
@@ -457,6 +587,7 @@ function App() {
       setConversationsLoaded(false);
       setActive(null);
       setMessages([]);
+      setReplyingTo(null);
       messageCacheRef.current = {};
       setDraft('');
       setChatError('');
@@ -515,6 +646,7 @@ function App() {
   const selectConversation = (conversation: Conversation | null, replace = false) => {
     setActive(conversation);
     setMessages(conversation ? (messageCacheRef.current[conversation.id] ?? []) : []);
+    setReplyingTo(null);
     setChatError('');
     syncChatUrl(conversation?.id ?? null, replace);
   };
@@ -522,6 +654,7 @@ function App() {
   const goHome = () => {
     setActive(null);
     setMessages([]);
+    setReplyingTo(null);
     setChatError('');
     setMobileOpen(false);
     syncChatUrl(null);
@@ -553,6 +686,11 @@ function App() {
         setMobileOpen={setMobileOpen}
         draft={draft}
         setDraft={setDraft}
+        replyingTo={replyingTo}
+        onCancelReply={() => setReplyingTo(null)}
+        onReply={message => setReplyingTo(message)}
+        onEditMessage={handleEditMessage}
+        onDeleteMessage={handleDeleteMessage}
         onSend={handleSend}
         onNewChat={() => openModal(active?.is_group ? 'group' : 'dm')}
         onNewGroup={() => openModal('group')}

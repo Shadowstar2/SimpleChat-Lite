@@ -31,6 +31,10 @@ CREATE TABLE IF NOT EXISTS messages (
   conversation_id text references conversations(id) on delete cascade,
   sender_username text not null,
   body text not null,
+  reply_to_id text references messages(id) on delete set null,
+  edited_at text,
+  deleted_at text,
+  updated_at text,
   created_at text not null
 );
 
@@ -38,4 +42,5 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_conversation_members_user_id ON conversation_members(user_id);
 CREATE INDEX IF NOT EXISTS idx_messages_conversation_created_at ON messages(conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_conversation_updated_at ON messages(conversation_id, updated_at);
 CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at);

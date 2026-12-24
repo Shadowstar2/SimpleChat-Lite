@@ -1,5 +1,5 @@
-import { FormEvent, useEffect, useLayoutEffect, useRef } from 'react';
-import { Hash, LogOut, Menu, MessageCircle, Plus, Send, Users } from 'lucide-react';
+import { FormEvent, RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Check, CornerUpLeft, Hash, LogOut, Menu, MessageCircle, Pencil, Plus, Reply, Send, Trash2, Users, X } from 'lucide-react';
 import { ChatMessage, Conversation } from '../lib/api';
 
 type MessageInputProps = {
@@ -7,20 +7,52 @@ type MessageInputProps = {
   title: string;
   draft: string;
   setDraft: (draft: string) => void;
+  replyingTo: ChatMessage | null;
+  onCancelReply: () => void;
+  inputRef: RefObject<HTMLInputElement>;
   onSubmit: (event: FormEvent) => void;
   onNewChat: () => void;
 };
 
-export function MessageInput({ active, title, draft, setDraft, onSubmit, onNewChat }: MessageInputProps) {
+export function MessageInput({
+  active,
+  title,
+  draft,
+  setDraft,
+  replyingTo,
+  onCancelReply,
+  inputRef,
+  onSubmit,
+  onNewChat,
+}: MessageInputProps) {
   return (
     <div className="composer-wrap">
-      <form className="composer" onSubmit={onSubmit}>
+      {replyingTo && (
+        <div className="reply-banner">
+          <CornerUpLeft size={13} />
+          <span className="reply-banner-text">
+            Replying to <strong>{replyingTo.sender_display_name || `@${replyingTo.sender_username}`}</strong>
+            <span className="reply-banner-snippet"> — {replyingTo.body}</span>
+          </span>
+          <button type="button" className="reply-banner-close" onClick={onCancelReply} aria-label="Cancel reply" title="Cancel reply">
+            <X size={14} />
+          </button>
+        </div>
+      )}
+      <form className={`composer ${replyingTo ? 'has-reply' : ''}`} onSubmit={onSubmit}>
         <button type="button" className="composer-plus" onClick={onNewChat} title="Start another chat">
           <Plus size={19} />
         </button>
         <input
+          ref={inputRef}
           value={draft}
           onChange={event => setDraft(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Escape' && replyingTo) {
+              event.preventDefault();
+              onCancelReply();
+            }
+          }}
           placeholder={`Message ${active.is_group ? '#' + active.name : title}`}
           aria-label="Message"
           maxLength={2000}
@@ -43,6 +75,11 @@ type MessagePaneProps = {
   setMobileOpen: (open: boolean) => void;
   draft: string;
   setDraft: (draft: string) => void;
+  replyingTo: ChatMessage | null;
+  onCancelReply: () => void;
+  onReply: (message: ChatMessage) => void;
+  onEditMessage: (messageId: string, body: string) => Promise<void> | void;
+  onDeleteMessage: (messageId: string) => Promise<void> | void;
   onSend: (event: FormEvent) => void;
   onNewChat: () => void;
   onNewGroup: () => void;
@@ -60,6 +97,11 @@ export default function MessagePane({
   setMobileOpen,
   draft,
   setDraft,
+  replyingTo,
+  onCancelReply,
+  onReply,
+  onEditMessage,
+  onDeleteMessage,
   onSend,
   onNewChat,
   onNewGroup,
@@ -69,10 +111,38 @@ export default function MessagePane({
 }: MessagePaneProps) {
   const messagesRef = useRef<HTMLDivElement | null>(null);
   const composerWrapRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const isAtBottomRef = useRef(true);
   const restoredForChatRef = useRef<string | null>(null);
   const isInitialMountRef = useRef(true);
   const prevLastMessageIdRef = useRef<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEditingId(null);
+    setEditDraft('');
+    setConfirmDeleteId(null);
+    setHighlightedId(null);
+  }, [active?.id]);
+
+  useEffect(() => {
+    if (replyingTo) {
+      inputRef.current?.focus();
+    }
+  }, [replyingTo]);
+
+  const jumpToMessage = (messageId: string) => {
+    const el = document.getElementById(`msg-${messageId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedId(messageId);
+    window.setTimeout(() => {
+      setHighlightedId(prev => (prev === messageId ? null : prev));
+    }, 1400);
+  };
 
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     const el = messagesRef.current;
@@ -220,9 +290,12 @@ export default function MessagePane({
             {messages.map((message, index) => {
               const mine = message.sender_username === currentUsername;
               const senderName = mine ? 'You' : message.sender_display_name || `@${message.sender_username}`;
+              const isEditing = editingId === message.id;
+              const isConfirmingDelete = confirmDeleteId === message.id;
               return (
                 <article
-                  className={`message ${mine ? 'mine' : ''}`}
+                  id={`msg-${message.id}`}
+                  className={`message ${mine ? 'mine' : ''} ${highlightedId === message.id ? 'highlighted' : ''}`}
                   key={message.id}
                 >
                   <div className="avatar message-avatar">
@@ -237,9 +310,140 @@ export default function MessagePane({
                           minute: '2-digit',
                         })}
                       </span>
+                      {message.edited_at && <span className="message-edited">(edited)</span>}
                       {index === messages.length - 1 && <em>NEW</em>}
+                      {!message.pending && !isEditing && (
+                        <div className={`message-actions ${isConfirmingDelete ? 'confirming' : ''}`}>
+                          {isConfirmingDelete ? (
+                            <>
+                              <span className="message-confirm-label">Delete?</span>
+                              <button
+                                type="button"
+                                className="message-action-btn danger"
+                                title="Confirm delete"
+                                aria-label="Confirm delete"
+                                onClick={() => {
+                                  setConfirmDeleteId(null);
+                                  void onDeleteMessage(message.id);
+                                }}
+                              >
+                                <Check size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="message-action-btn"
+                                title="Cancel delete"
+                                aria-label="Cancel delete"
+                                onClick={() => setConfirmDeleteId(null)}
+                              >
+                                <X size={13} />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="message-action-btn"
+                                title="Reply"
+                                aria-label="Reply to message"
+                                onClick={() => {
+                                  setConfirmDeleteId(null);
+                                  onReply(message);
+                                }}
+                              >
+                                <Reply size={14} />
+                              </button>
+                              {mine && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="message-action-btn"
+                                    title="Edit"
+                                    aria-label="Edit message"
+                                    onClick={() => {
+                                      setConfirmDeleteId(null);
+                                      setEditingId(message.id);
+                                      setEditDraft(message.body);
+                                    }}
+                                  >
+                                    <Pencil size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="message-action-btn danger"
+                                    title="Delete"
+                                    aria-label="Delete message"
+                                    onClick={() => setConfirmDeleteId(message.id)}
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <p>{message.body}</p>
+                    {message.reply_to && (
+                      message.reply_to.deleted ? (
+                        <div className="message-reply deleted">
+                          <CornerUpLeft size={12} />
+                          <em>Original message was deleted</em>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="message-reply"
+                          onClick={() => jumpToMessage(message.reply_to!.id)}
+                          title="Jump to replied message"
+                        >
+                          <CornerUpLeft size={12} />
+                          <strong>{message.reply_to.sender_display_name || `@${message.reply_to.sender_username}`}</strong>
+                          <span>{message.reply_to.body}</span>
+                        </button>
+                      )
+                    )}
+                    {isEditing ? (
+                      <form
+                        className="message-edit-form"
+                        onSubmit={event => {
+                          event.preventDefault();
+                          const trimmed = editDraft.trim();
+                          if (!trimmed) return;
+                          setEditingId(null);
+                          if (trimmed !== message.body) {
+                            void onEditMessage(message.id, trimmed);
+                          }
+                        }}
+                      >
+                        <input
+                          value={editDraft}
+                          onChange={event => setEditDraft(event.target.value)}
+                          onKeyDown={event => {
+                            if (event.key === 'Escape') {
+                              event.preventDefault();
+                              setEditingId(null);
+                            }
+                          }}
+                          maxLength={2000}
+                          autoFocus
+                          aria-label="Edit message"
+                        />
+                        <div className="message-edit-controls">
+                          <span className="message-edit-hint">escape to cancel • enter to save</span>
+                          <div className="message-edit-buttons">
+                            <button type="button" className="message-edit-cancel" onClick={() => setEditingId(null)}>
+                              Cancel
+                            </button>
+                            <button type="submit" className="message-edit-save" disabled={!editDraft.trim()}>
+                              Save
+                            </button>
+                          </div>
+                        </div>
+                      </form>
+                    ) : (
+                      <p>{message.body}</p>
+                    )}
                   </div>
                 </article>
               );
@@ -251,6 +455,9 @@ export default function MessagePane({
               title={title}
               draft={draft}
               setDraft={setDraft}
+              replyingTo={replyingTo}
+              onCancelReply={onCancelReply}
+              inputRef={inputRef}
               onSubmit={onSend}
               onNewChat={onNewChat}
             />

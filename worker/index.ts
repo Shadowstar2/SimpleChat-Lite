@@ -66,6 +66,13 @@ type MessageRow = {
   sender_username: string;
   sender_display_name?: string | null;
   body: string;
+  reply_to_id?: string | null;
+  reply_sender_username?: string | null;
+  reply_sender_display_name?: string | null;
+  reply_body?: string | null;
+  edited_at?: string | null;
+  deleted_at?: string | null;
+  updated_at?: string | null;
   created_at: string;
 };
 
@@ -79,13 +86,13 @@ let schemaEnsured = false;
 
 async function ensureSchema(db: D1Database): Promise<void> {
   if (schemaEnsured) return;
-  const existing = await db
+  const cols = await db
     .prepare(
-      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('users', 'sessions', 'conversations', 'conversation_members', 'messages')`,
+      `SELECT name FROM pragma_table_info('messages') WHERE name IN ('reply_to_id', 'edited_at', 'deleted_at', 'updated_at')`,
     )
     .all<{ name: string }>();
 
-  if (existing.results.length === 5) {
+  if (cols.results.length === 4) {
     schemaEnsured = true;
     return;
   }
@@ -95,7 +102,7 @@ async function ensureSchema(db: D1Database): Promise<void> {
     db.prepare(`CREATE TABLE IF NOT EXISTS sessions (token_hash text primary key, user_id text not null references users(id) on delete cascade, expires_at text not null)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS conversations (id text primary key, is_group integer not null default 0, name text not null default '', created_by text not null references users(id) on delete cascade, created_at text not null)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS conversation_members (conversation_id text not null references conversations(id) on delete cascade, user_id text not null references users(id) on delete cascade, primary key (conversation_id, user_id))`),
-    db.prepare(`CREATE TABLE IF NOT EXISTS messages (id text primary key, conversation_id text references conversations(id) on delete cascade, sender_username text not null, body text not null, created_at text not null)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS messages (id text primary key, conversation_id text references conversations(id) on delete cascade, sender_username text not null, body text not null, reply_to_id text references messages(id) on delete set null, edited_at text, deleted_at text, updated_at text, created_at text not null)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_conversation_members_user_id ON conversation_members(user_id)`),
@@ -103,18 +110,27 @@ async function ensureSchema(db: D1Database): Promise<void> {
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at)`),
   ]);
 
-  if (existing.results.length > 0) {
+  const alterColumns = [
+    `ALTER TABLE users ADD COLUMN display_name text not null default ''`,
+    `ALTER TABLE messages ADD COLUMN conversation_id text references conversations(id) on delete cascade`,
+    `ALTER TABLE messages ADD COLUMN reply_to_id text references messages(id) on delete set null`,
+    `ALTER TABLE messages ADD COLUMN edited_at text`,
+    `ALTER TABLE messages ADD COLUMN deleted_at text`,
+    `ALTER TABLE messages ADD COLUMN updated_at text`,
+  ];
+  for (const sql of alterColumns) {
     try {
-      await db.prepare(`ALTER TABLE users ADD COLUMN display_name text not null default ''`).run();
-    } catch {
-      // Column already exists
-    }
-    try {
-      await db.prepare(`ALTER TABLE messages ADD COLUMN conversation_id text references conversations(id) on delete cascade`).run();
+      await db.prepare(sql).run();
     } catch {
       // Column already exists
     }
   }
+
+  await db.batch([
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_messages_conversation_updated_at ON messages(conversation_id, updated_at)`),
+    db.prepare(`UPDATE messages SET updated_at = created_at WHERE updated_at IS NULL`),
+  ]);
+
   schemaEnsured = true;
 }
 
@@ -659,33 +675,36 @@ export default {
         const membershipSubquery =
           'EXISTS (SELECT 1 FROM conversation_members JOIN sessions ON sessions.user_id = conversation_members.user_id WHERE conversation_members.conversation_id = ? AND sessions.token_hash = ? AND sessions.expires_at > ?)';
 
+        const selectFields = `SELECT messages.id, messages.conversation_id, messages.sender_username, users.display_name as sender_display_name, messages.body,
+           messages.reply_to_id, reply_msg.sender_username as reply_sender_username, reply_user.display_name as reply_sender_display_name, reply_msg.body as reply_body,
+           messages.edited_at, messages.deleted_at, COALESCE(messages.updated_at, messages.created_at) as updated_at, messages.created_at
+           FROM messages
+           LEFT JOIN users ON users.username = messages.sender_username
+           LEFT JOIN messages reply_msg ON reply_msg.id = messages.reply_to_id AND reply_msg.deleted_at IS NULL
+           LEFT JOIN users reply_user ON reply_user.username = reply_msg.sender_username`;
+
         const messagesStmt = after
           ? afterId
             ? env.DB.prepare(
-                `SELECT messages.id, messages.conversation_id, messages.sender_username, users.display_name as sender_display_name, messages.body, messages.created_at
-                 FROM messages
-                 LEFT JOIN users ON users.username = messages.sender_username
+                `${selectFields}
                  WHERE messages.conversation_id = ?
-                   AND (messages.created_at > ? OR (messages.created_at = ? AND messages.id > ?))
+                   AND (COALESCE(messages.updated_at, messages.created_at) > ? OR (COALESCE(messages.updated_at, messages.created_at) = ? AND messages.id > ?))
                    AND ${membershipSubquery}
-                 ORDER BY messages.created_at ASC, messages.id ASC
+                 ORDER BY COALESCE(messages.updated_at, messages.created_at) ASC, messages.id ASC
                  LIMIT 200`,
               ).bind(conversationId, after, after, afterId, conversationId, tokenHash, nowIso)
             : env.DB.prepare(
-                `SELECT messages.id, messages.conversation_id, messages.sender_username, users.display_name as sender_display_name, messages.body, messages.created_at
-                 FROM messages
-                 LEFT JOIN users ON users.username = messages.sender_username
+                `${selectFields}
                  WHERE messages.conversation_id = ?
-                   AND messages.created_at > ?
+                   AND COALESCE(messages.updated_at, messages.created_at) > ?
                    AND ${membershipSubquery}
-                 ORDER BY messages.created_at ASC, messages.id ASC
+                 ORDER BY COALESCE(messages.updated_at, messages.created_at) ASC, messages.id ASC
                  LIMIT 200`,
               ).bind(conversationId, after, conversationId, tokenHash, nowIso)
           : env.DB.prepare(
-              `SELECT messages.id, messages.conversation_id, messages.sender_username, users.display_name as sender_display_name, messages.body, messages.created_at
-               FROM messages
-               LEFT JOIN users ON users.username = messages.sender_username
+              `${selectFields}
                WHERE messages.conversation_id = ?
+                 AND messages.deleted_at IS NULL
                  AND ${membershipSubquery}
                ORDER BY messages.created_at DESC, messages.id DESC
                LIMIT 200`,
@@ -720,6 +739,25 @@ export default {
             sender_username: m.sender_username,
             sender_display_name: m.sender_display_name || m.sender_username,
             body: m.body,
+            reply_to: m.reply_to_id
+              ? m.reply_body !== null && m.reply_body !== undefined
+                ? {
+                    id: m.reply_to_id,
+                    sender_username: m.reply_sender_username || '',
+                    sender_display_name: m.reply_sender_display_name || m.reply_sender_username || '',
+                    body: m.reply_body,
+                  }
+                : {
+                    id: m.reply_to_id,
+                    sender_username: '',
+                    sender_display_name: '',
+                    body: '',
+                    deleted: true,
+                  }
+              : null,
+            edited_at: m.edited_at ?? null,
+            deleted_at: m.deleted_at ?? null,
+            updated_at: m.updated_at ?? m.created_at,
             created_at: m.created_at,
           })),
         });
@@ -729,11 +767,12 @@ export default {
         const rawToken = parseCookie(request, SESSION_COOKIE_NAME);
         if (!rawToken) return json({ error: 'Unauthorized.' }, 401);
 
-        const payload = await parseJsonBody<{ conversationId?: unknown; body?: unknown }>(request);
+        const payload = await parseJsonBody<{ conversationId?: unknown; body?: unknown; replyToId?: unknown }>(request);
         if (!payload) return json({ error: 'Invalid JSON request body.' }, 400);
 
         const conversationId = typeof payload.conversationId === 'string' ? payload.conversationId.trim() : '';
         const body = typeof payload.body === 'string' ? payload.body.trim() : '';
+        const replyToId = typeof payload.replyToId === 'string' ? payload.replyToId.trim() : '';
 
         if (!conversationId) return json({ error: 'conversationId is required.' }, 400);
         if (!body) return json({ error: 'Message cannot be empty.' }, 400);
@@ -743,19 +782,49 @@ export default {
         const nowIso = new Date().toISOString();
         const messageId = crypto.randomUUID();
 
-        const [authRes, insertRes] = await env.DB.batch([
+        const batchStatements = [
           env.DB.prepare(
             'SELECT users.username, users.display_name, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?',
           ).bind(tokenHash),
           env.DB.prepare(
-            `INSERT INTO messages (id, conversation_id, sender_username, body, created_at)
-             SELECT ?, ?, users.username, ?, ?
+            `INSERT INTO messages (id, conversation_id, sender_username, body, reply_to_id, updated_at, created_at)
+             SELECT ?, ?, users.username, ?, ?, ?, ?
              FROM sessions
              JOIN users ON users.id = sessions.user_id
              JOIN conversation_members ON conversation_members.user_id = users.id
-             WHERE sessions.token_hash = ? AND sessions.expires_at > ? AND conversation_members.conversation_id = ?`,
-          ).bind(messageId, conversationId, body, nowIso, tokenHash, nowIso, conversationId),
-        ]);
+             WHERE sessions.token_hash = ? AND sessions.expires_at > ? AND conversation_members.conversation_id = ?
+               AND (? = '' OR EXISTS (SELECT 1 FROM messages rm WHERE rm.id = ? AND rm.conversation_id = ? AND rm.deleted_at IS NULL))`,
+          ).bind(
+            messageId,
+            conversationId,
+            body,
+            replyToId || null,
+            nowIso,
+            nowIso,
+            tokenHash,
+            nowIso,
+            conversationId,
+            replyToId,
+            replyToId,
+            conversationId,
+          ),
+        ];
+
+        if (replyToId) {
+          batchStatements.push(
+            env.DB.prepare(
+              `SELECT messages.id, messages.sender_username, users.display_name as sender_display_name, messages.body
+               FROM messages
+               LEFT JOIN users ON users.username = messages.sender_username
+               WHERE messages.id = ? AND messages.conversation_id = ? AND messages.deleted_at IS NULL`,
+            ).bind(replyToId, conversationId),
+          );
+        }
+
+        const results = await env.DB.batch(batchStatements);
+        const authRes = results[0];
+        const insertRes = results[1];
+        const replyRes = replyToId ? results[2] : undefined;
 
         const authRow = authRes.results[0] as { username: string; display_name: string | null; expires_at: string } | undefined;
         if (!authRow) return json({ error: 'Unauthorized.' }, 401);
@@ -765,8 +834,15 @@ export default {
         }
 
         if ((insertRes.meta?.changes ?? 0) === 0) {
+          if (replyToId && (!replyRes || replyRes.results.length === 0)) {
+            return json({ error: 'The message you are replying to was not found.' }, 404);
+          }
           return json({ error: 'Conversation not found.' }, 404);
         }
+
+        const replyRow = replyRes?.results[0] as
+          | { id: string; sender_username: string; sender_display_name: string | null; body: string }
+          | undefined;
 
         return json(
           {
@@ -776,11 +852,113 @@ export default {
               sender_username: authRow.username,
               sender_display_name: authRow.display_name || authRow.username,
               body,
+              reply_to: replyRow
+                ? {
+                    id: replyRow.id,
+                    sender_username: replyRow.sender_username,
+                    sender_display_name: replyRow.sender_display_name || replyRow.sender_username,
+                    body: replyRow.body,
+                  }
+                : null,
+              edited_at: null,
+              deleted_at: null,
+              updated_at: nowIso,
               created_at: nowIso,
             },
           },
           201,
         );
+      }
+
+      const messageMatch = url.pathname.match(/^\/api\/messages\/([^/]+)$/);
+      if (messageMatch && request.method === 'PATCH') {
+        const rawToken = parseCookie(request, SESSION_COOKIE_NAME);
+        if (!rawToken) return json({ error: 'Unauthorized.' }, 401);
+
+        const messageId = decodeURIComponent(messageMatch[1]);
+        const payload = await parseJsonBody<{ body?: unknown }>(request);
+        if (!payload) return json({ error: 'Invalid JSON request body.' }, 400);
+
+        const body = typeof payload.body === 'string' ? payload.body.trim() : '';
+        if (!body) return json({ error: 'Message cannot be empty.' }, 400);
+        if (body.length > 2000) return json({ error: 'Message must be 2,000 characters or fewer.' }, 400);
+
+        const tokenHash = await sha256Hex(rawToken);
+        const nowIso = new Date().toISOString();
+
+        const [authRes, updateRes] = await env.DB.batch([
+          env.DB.prepare('SELECT expires_at FROM sessions WHERE token_hash = ?').bind(tokenHash),
+          env.DB.prepare(
+            `UPDATE messages
+             SET body = ?, edited_at = ?, updated_at = ?
+             WHERE id = ?
+               AND deleted_at IS NULL
+               AND sender_username = (
+                 SELECT users.username
+                 FROM sessions
+                 JOIN users ON users.id = sessions.user_id
+                 WHERE sessions.token_hash = ? AND sessions.expires_at > ?
+               )`,
+          ).bind(body, nowIso, nowIso, messageId, tokenHash, nowIso),
+        ]);
+
+        const sessionRow = authRes.results[0] as { expires_at: string } | undefined;
+        if (!sessionRow) return json({ error: 'Unauthorized.' }, 401);
+        if (Date.parse(sessionRow.expires_at) <= Date.now()) {
+          await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
+          return json({ error: 'Unauthorized.' }, 401);
+        }
+
+        if ((updateRes.meta?.changes ?? 0) === 0) {
+          return json({ error: 'Message not found or you do not have permission to edit it.' }, 404);
+        }
+
+        return json({
+          message: {
+            id: messageId,
+            body,
+            edited_at: nowIso,
+            updated_at: nowIso,
+          },
+        });
+      }
+
+      if (messageMatch && request.method === 'DELETE') {
+        const rawToken = parseCookie(request, SESSION_COOKIE_NAME);
+        if (!rawToken) return json({ error: 'Unauthorized.' }, 401);
+
+        const messageId = decodeURIComponent(messageMatch[1]);
+        const tokenHash = await sha256Hex(rawToken);
+        const nowIso = new Date().toISOString();
+
+        const [authRes, deleteRes] = await env.DB.batch([
+          env.DB.prepare('SELECT expires_at FROM sessions WHERE token_hash = ?').bind(tokenHash),
+          env.DB.prepare(
+            `UPDATE messages
+             SET body = '', deleted_at = ?, updated_at = ?
+             WHERE id = ?
+               AND deleted_at IS NULL
+               AND sender_username = (
+                 SELECT users.username
+                 FROM sessions
+                 JOIN users ON users.id = sessions.user_id
+                 WHERE sessions.token_hash = ? AND sessions.expires_at > ?
+               )`,
+          ).bind(nowIso, nowIso, messageId, tokenHash, nowIso),
+        ]);
+
+        const sessionRow = authRes.results[0] as { expires_at: string } | undefined;
+        if (!sessionRow) return json({ error: 'Unauthorized.' }, 401);
+        if (Date.parse(sessionRow.expires_at) <= Date.now()) {
+          await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
+          return json({ error: 'Unauthorized.' }, 401);
+        }
+
+        if ((deleteRes.meta?.changes ?? 0) === 0) {
+          return json({ error: 'Message not found or you do not have permission to delete it.' }, 404);
+        }
+
+        return json({ ok: true, id: messageId, deleted_at: nowIso, updated_at: nowIso });
       }
 
       return json({ error: 'Not found.' }, 404);

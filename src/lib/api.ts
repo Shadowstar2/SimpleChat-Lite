@@ -20,12 +20,24 @@ export type Conversation = {
   members: ConversationMember[];
 };
 
+export type ReplyPreview = {
+  id: string;
+  sender_username: string;
+  sender_display_name: string;
+  body: string;
+  deleted?: boolean;
+};
+
 export type ChatMessage = {
   id: string;
   conversation_id: string;
   sender_username: string;
   sender_display_name: string;
   body: string;
+  reply_to?: ReplyPreview | null;
+  edited_at?: string | null;
+  deleted_at?: string | null;
+  updated_at?: string;
   created_at: string;
   pending?: boolean;
 };
@@ -129,10 +141,39 @@ export async function fetchMessages(
   return data.messages;
 }
 
-export async function sendMessage(conversationId: string, body: string): Promise<ChatMessage> {
+export async function sendMessage(
+  conversationId: string,
+  body: string,
+  replyToId?: string,
+): Promise<ChatMessage> {
   const data = await requestJson<{ message: ChatMessage }>('/api/messages', {
     method: 'POST',
-    body: JSON.stringify({ conversationId, body }),
+    body: JSON.stringify({ conversationId, body, ...(replyToId ? { replyToId } : {}) }),
   });
   return data.message;
+}
+
+export async function editMessage(
+  messageId: string,
+  body: string,
+): Promise<{ id: string; body: string; edited_at: string; updated_at: string }> {
+  const data = await requestJson<{ message: { id: string; body: string; edited_at: string; updated_at: string } }>(
+    `/api/messages/${encodeURIComponent(messageId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ body }),
+    },
+  );
+  return data.message;
+}
+
+export async function deleteMessage(
+  messageId: string,
+): Promise<{ ok: boolean; id: string; deleted_at: string; updated_at: string }> {
+  return requestJson<{ ok: boolean; id: string; deleted_at: string; updated_at: string }>(
+    `/api/messages/${encodeURIComponent(messageId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
 }
