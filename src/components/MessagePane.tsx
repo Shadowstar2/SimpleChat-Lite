@@ -9,6 +9,7 @@ type MessageInputProps = {
   setDraft: (draft: string) => void;
   replyingTo: ChatMessage | null;
   onCancelReply: () => void;
+  onEditLastMessage?: () => void;
   inputRef: RefObject<HTMLInputElement>;
   onSubmit: (event: FormEvent) => void;
   onNewChat: () => void;
@@ -21,6 +22,7 @@ export function MessageInput({
   setDraft,
   replyingTo,
   onCancelReply,
+  onEditLastMessage,
   inputRef,
   onSubmit,
   onNewChat,
@@ -31,7 +33,8 @@ export function MessageInput({
         <div className="reply-banner">
           <CornerUpLeft size={13} />
           <span className="reply-banner-text">
-            Replying to <strong>{replyingTo.sender_display_name || `@${replyingTo.sender_username}`}</strong>
+            Replying to <strong>{replyingTo.sender_display_name || replyingTo.sender_username}</strong>{' '}
+            <span className="reply-banner-username">@{replyingTo.sender_username}</span>
             <span className="reply-banner-snippet"> — {replyingTo.body}</span>
           </span>
           <button type="button" className="reply-banner-close" onClick={onCancelReply} aria-label="Cancel reply" title="Cancel reply">
@@ -48,6 +51,11 @@ export function MessageInput({
           value={draft}
           onChange={event => setDraft(event.target.value)}
           onKeyDown={event => {
+            if (event.key === 'ArrowUp' && !draft && onEditLastMessage) {
+              event.preventDefault();
+              onEditLastMessage();
+              return;
+            }
             if (event.key === 'Escape' && replyingTo) {
               event.preventDefault();
               onCancelReply();
@@ -144,6 +152,21 @@ export default function MessagePane({
     }, 1400);
   };
 
+  const editLastMessage = () => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const candidate = messages[i];
+      if (candidate.sender_username === currentUsername && !candidate.pending) {
+        setConfirmDeleteId(null);
+        setEditingId(candidate.id);
+        setEditDraft(candidate.body);
+        requestAnimationFrame(() => {
+          document.getElementById(`msg-${candidate.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+        return;
+      }
+    }
+  };
+
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     const el = messagesRef.current;
     if (!el) return;
@@ -236,6 +259,14 @@ export default function MessagePane({
     return () => observer.disconnect();
   }, [active?.id]);
 
+  const dmPeerHandles =
+    active && !active.is_group
+      ? active.members
+          .filter(member => member.username !== currentUsername)
+          .map(member => `@${member.username}`)
+          .join(', ')
+      : '';
+
   return (
     <main className="chat">
       <header className="topbar">
@@ -250,6 +281,7 @@ export default function MessagePane({
         <div className="channel-title">
           {active?.is_group ? <Hash size={19} /> : <MessageCircle size={18} />}
           <strong>{title}</strong>
+          {dmPeerHandles && <span className="channel-username">{dmPeerHandles}</span>}
           <span className="online-dot" />
         </div>
         <div className="top-actions">
@@ -289,7 +321,7 @@ export default function MessagePane({
             )}
             {messages.map((message, index) => {
               const mine = message.sender_username === currentUsername;
-              const senderName = mine ? 'You' : message.sender_display_name || `@${message.sender_username}`;
+              const senderName = message.sender_display_name || message.sender_username;
               const isEditing = editingId === message.id;
               const isConfirmingDelete = confirmDeleteId === message.id;
               return (
@@ -299,11 +331,12 @@ export default function MessagePane({
                   key={message.id}
                 >
                   <div className="avatar message-avatar">
-                    {(message.sender_display_name || message.sender_username).slice(0, 1).toUpperCase()}
+                    {senderName.slice(0, 1).toUpperCase()}
                   </div>
                   <div className="message-content">
                     <div className="message-by">
                       <strong>{senderName}</strong>
+                      <span className="message-username">@{message.sender_username}</span>
                       <span>
                         {new Date(message.created_at).toLocaleTimeString([], {
                           hour: 'numeric',
@@ -414,6 +447,7 @@ export default function MessagePane({
                           if (trimmed !== message.body) {
                             void onEditMessage(message.id, trimmed);
                           }
+                          inputRef.current?.focus();
                         }}
                       >
                         <input
@@ -423,6 +457,7 @@ export default function MessagePane({
                             if (event.key === 'Escape') {
                               event.preventDefault();
                               setEditingId(null);
+                              inputRef.current?.focus();
                             }
                           }}
                           maxLength={2000}
@@ -432,7 +467,14 @@ export default function MessagePane({
                         <div className="message-edit-controls">
                           <span className="message-edit-hint">escape to cancel • enter to save</span>
                           <div className="message-edit-buttons">
-                            <button type="button" className="message-edit-cancel" onClick={() => setEditingId(null)}>
+                            <button
+                              type="button"
+                              className="message-edit-cancel"
+                              onClick={() => {
+                                setEditingId(null);
+                                inputRef.current?.focus();
+                              }}
+                            >
                               Cancel
                             </button>
                             <button type="submit" className="message-edit-save" disabled={!editDraft.trim()}>
@@ -457,6 +499,7 @@ export default function MessagePane({
               setDraft={setDraft}
               replyingTo={replyingTo}
               onCancelReply={onCancelReply}
+              onEditLastMessage={editLastMessage}
               inputRef={inputRef}
               onSubmit={onSend}
               onNewChat={onNewChat}

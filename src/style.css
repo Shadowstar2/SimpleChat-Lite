@@ -49,3 +49,8 @@
 .reply-banner-close{border:0;background:none;color:#9295a4;display:grid;place-items:center;padding:2px;border-radius:4px}
 .reply-banner-close:hover{background:#ffffff12;color:#eeeff5}
 .composer.has-reply{border-top-left-radius:0;border-top-right-radius:0}
+.channel-username,.message-username,.reply-banner-username{color:#777a8b;font-size:11px;font-weight:500}
+.channel-username{font-size:12px}
+.dm-label{display:flex;align-items:baseline;gap:5px;min-width:0;flex:1;overflow:hidden}
+.dm-display-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dm-username{color:#777a8b;font-size:11px;flex:none}

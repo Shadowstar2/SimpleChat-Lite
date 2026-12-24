@@ -63,7 +63,10 @@ export default function ChannelList({
             ) : (
               <>
                 <span className="avatar tiny">{label.slice(0, 1).toUpperCase()}</span>
-                <span>{label}</span>
+                <span className="dm-label">
+                  <span className="dm-display-name">{label}</span>
+                  {peer?.username && <span className="dm-username">@{peer.username}</span>}
+                </span>
                 <i />
               </>
             )}
