@@ -2,6 +2,7 @@ export type User = {
   id: string;
   username: string;
   display_name: string;
+  avatar_url?: string | null;
   created_at: string;
 };
 
@@ -9,6 +10,7 @@ export type ConversationMember = {
   user_id: string;
   username: string;
   display_name: string;
+  avatar_url?: string | null;
 };
 
 export type Conversation = {
@@ -33,6 +35,7 @@ export type ChatMessage = {
   conversation_id: string;
   sender_username: string;
   sender_display_name: string;
+  sender_avatar_url?: string | null;
   body: string;
   reply_to?: ReplyPreview | null;
   edited_at?: string | null;
@@ -97,6 +100,63 @@ export async function updateProfile(payload: {
   const data = await requestJson<{ user: User }>('/api/auth/me', {
     method: 'PATCH',
     body: JSON.stringify(payload),
+  });
+  return data.user;
+}
+
+async function resizeAvatarImage(file: File): Promise<Blob> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please choose an image file.');
+  }
+  const bitmapUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not read that image.'));
+      el.src = bitmapUrl;
+    });
+
+    const size = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Image processing is unavailable in this browser.');
+
+    const minSide = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height);
+    const sx = ((img.naturalWidth || img.width) - minSide) / 2;
+    const sy = ((img.naturalHeight || img.height) - minSide) / 2;
+    ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+
+    const webpBlob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/webp', 0.85));
+    if (webpBlob && webpBlob.type === 'image/webp') return webpBlob;
+    const pngBlob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!pngBlob) throw new Error('Failed to process avatar image.');
+    return pngBlob;
+  } finally {
+    URL.revokeObjectURL(bitmapUrl);
+  }
+}
+
+export async function uploadAvatar(file: File): Promise<User> {
+  const blob = await resizeAvatarImage(file);
+  const response = await fetch('/api/auth/me/avatar', {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'content-type': blob.type || 'image/webp' },
+    body: blob,
+  });
+  const data = (await response.json().catch(() => ({}))) as { user?: User; error?: string };
+  if (!response.ok || !data.user) {
+    throw new Error(data.error || `Failed to upload avatar (${response.status}).`);
+  }
+  return data.user;
+}
+
+export async function removeAvatar(): Promise<User> {
+  const data = await requestJson<{ user: User }>('/api/auth/me/avatar', {
+    method: 'DELETE',
   });
   return data.user;
 }

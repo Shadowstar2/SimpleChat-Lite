@@ -99,7 +99,13 @@ export default function Sidebar({
         </section>
       </div>
       <div className="user-panel">
-        <div className="avatar">{(user.display_name || user.username).slice(0, 1).toUpperCase()}</div>
+        <div className="avatar">
+          {user.avatar_url ? (
+            <img src={user.avatar_url} alt="" />
+          ) : (
+            (user.display_name || user.username).slice(0, 1).toUpperCase()
+          )}
+        </div>
         <div className="user-meta">
           <strong>{user.display_name || user.username}</strong>
           <span>@{user.username}</span>

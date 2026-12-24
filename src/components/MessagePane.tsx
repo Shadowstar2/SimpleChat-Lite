@@ -331,7 +331,11 @@ export default function MessagePane({
                   key={message.id}
                 >
                   <div className="avatar message-avatar">
-                    {senderName.slice(0, 1).toUpperCase()}
+                    {message.sender_avatar_url ? (
+                      <img src={message.sender_avatar_url} alt="" />
+                    ) : (
+                      senderName.slice(0, 1).toUpperCase()
+                    )}
                   </div>
                   <div className="message-content">
                     <div className="message-by">

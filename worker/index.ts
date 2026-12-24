@@ -16,8 +16,23 @@ interface D1Database {
   batch<T = Record<string, unknown>>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]>;
 }
 
+interface R2ObjectBody {
+  body: ReadableStream;
+  httpMetadata?: {
+    contentType?: string;
+  };
+}
+
+interface R2Bucket {
+  get(key: string): Promise<R2ObjectBody | null>;
+  put(key: string, value: ArrayBuffer | ArrayBufferView | ReadableStream | string, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
+  delete(keys: string | string[]): Promise<void>;
+}
+
 export interface Env {
   DB: D1Database;
+  AVATARS?: R2Bucket;
+  AVATARS_PUBLIC_URL?: string;
   PASSWORD_PEPPER?: string;
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
@@ -26,6 +41,7 @@ type UserRow = {
   id: string;
   username: string;
   display_name: string | null;
+  avatar_key?: string | null;
   password_hash: string;
   created_at: string;
 };
@@ -34,6 +50,7 @@ type SessionUserRow = {
   id: string;
   username: string;
   display_name: string | null;
+  avatar_key?: string | null;
   created_at: string;
   expires_at: string;
 };
@@ -42,6 +59,8 @@ type AuthUser = {
   id: string;
   username: string;
   display_name: string;
+  avatar_url: string | null;
+  avatar_key: string;
   created_at: string;
 };
 
@@ -58,6 +77,7 @@ type ConversationMemberRow = {
   user_id: string;
   username: string;
   display_name: string | null;
+  avatar_key?: string | null;
 };
 
 type MessageRow = {
@@ -65,6 +85,7 @@ type MessageRow = {
   conversation_id: string | null;
   sender_username: string;
   sender_display_name?: string | null;
+  sender_avatar_key?: string | null;
   body: string;
   reply_to_id?: string | null;
   reply_sender_username?: string | null;
@@ -84,21 +105,37 @@ const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
 const textEncoder = new TextEncoder();
 let schemaEnsured = false;
 
+const AVATAR_MAX_BYTES = 256 * 1024;
+const AVATAR_MIME_EXT: Record<string, string> = {
+  'image/webp': 'webp',
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+};
+
+function buildAvatarUrl(avatarKey: string | null | undefined, env: Env): string | null {
+  if (!avatarKey) return null;
+  if (env.AVATARS_PUBLIC_URL) {
+    return `${env.AVATARS_PUBLIC_URL.replace(/\/+$/, '')}/${avatarKey}`;
+  }
+  return `/api/avatars/${avatarKey}`;
+}
+
 async function ensureSchema(db: D1Database): Promise<void> {
   if (schemaEnsured) return;
   const cols = await db
     .prepare(
-      `SELECT name FROM pragma_table_info('messages') WHERE name IN ('reply_to_id', 'edited_at', 'deleted_at', 'updated_at')`,
+      `SELECT (SELECT count(*) FROM pragma_table_info('messages') WHERE name IN ('reply_to_id', 'edited_at', 'deleted_at', 'updated_at')) + (SELECT count(*) FROM pragma_table_info('users') WHERE name = 'avatar_key') AS count`,
     )
-    .all<{ name: string }>();
+    .first<{ count: number }>();
 
-  if (cols.results.length === 4) {
+  if ((cols?.count ?? 0) === 5) {
     schemaEnsured = true;
     return;
   }
 
   await db.batch([
-    db.prepare(`CREATE TABLE IF NOT EXISTS users (id text primary key, username text not null unique, display_name text not null default '', password_hash text not null, created_at text not null)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS users (id text primary key, username text not null unique, display_name text not null default '', avatar_key text not null default '', password_hash text not null, created_at text not null)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS sessions (token_hash text primary key, user_id text not null references users(id) on delete cascade, expires_at text not null)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS conversations (id text primary key, is_group integer not null default 0, name text not null default '', created_by text not null references users(id) on delete cascade, created_at text not null)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS conversation_members (conversation_id text not null references conversations(id) on delete cascade, user_id text not null references users(id) on delete cascade, primary key (conversation_id, user_id))`),
@@ -112,6 +149,7 @@ async function ensureSchema(db: D1Database): Promise<void> {
 
   const alterColumns = [
     `ALTER TABLE users ADD COLUMN display_name text not null default ''`,
+    `ALTER TABLE users ADD COLUMN avatar_key text not null default ''`,
     `ALTER TABLE messages ADD COLUMN conversation_id text references conversations(id) on delete cascade`,
     `ALTER TABLE messages ADD COLUMN reply_to_id text references messages(id) on delete set null`,
     `ALTER TABLE messages ADD COLUMN edited_at text`,
@@ -254,7 +292,7 @@ async function getAuthenticatedUser(request: Request, env: Env): Promise<AuthUse
   if (!rawToken) return null;
   const tokenHash = await sha256Hex(rawToken);
   const row = await env.DB.prepare(
-    'SELECT users.id, users.username, users.display_name, users.created_at, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?',
+    'SELECT users.id, users.username, users.display_name, users.avatar_key, users.created_at, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?',
   ).bind(tokenHash).first<SessionUserRow>();
 
   if (!row) return null;
@@ -262,10 +300,13 @@ async function getAuthenticatedUser(request: Request, env: Env): Promise<AuthUse
     await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
     return null;
   }
+  const avatarKey = row.avatar_key || '';
   return {
     id: row.id,
     username: row.username,
     display_name: row.display_name || row.username,
+    avatar_key: avatarKey,
+    avatar_url: buildAvatarUrl(avatarKey, env),
     created_at: row.created_at,
   };
 }
@@ -282,13 +323,13 @@ async function parseJsonBody<T>(request: Request): Promise<T | null> {
   }
 }
 
-async function loadConversationById(db: D1Database, conversationId: string) {
-  const conv = await db.prepare('SELECT id, is_group, name, created_by, created_at FROM conversations WHERE id = ?')
+async function loadConversationById(env: Env, conversationId: string) {
+  const conv = await env.DB.prepare('SELECT id, is_group, name, created_by, created_at FROM conversations WHERE id = ?')
     .bind(conversationId)
     .first<ConversationRow>();
   if (!conv) return null;
-  const { results: members } = await db.prepare(
-    'SELECT conversation_members.conversation_id, users.id as user_id, users.username, users.display_name FROM conversation_members JOIN users ON users.id = conversation_members.user_id WHERE conversation_members.conversation_id = ?',
+  const { results: members } = await env.DB.prepare(
+    'SELECT conversation_members.conversation_id, users.id as user_id, users.username, users.display_name, users.avatar_key FROM conversation_members JOIN users ON users.id = conversation_members.user_id WHERE conversation_members.conversation_id = ?',
   ).bind(conversationId).all<ConversationMemberRow>();
 
   return {
@@ -301,6 +342,7 @@ async function loadConversationById(db: D1Database, conversationId: string) {
       user_id: member.user_id,
       username: member.username,
       display_name: member.display_name || member.username,
+      avatar_url: buildAvatarUrl(member.avatar_key, env),
     })),
   };
 }
@@ -357,7 +399,7 @@ export default {
 
         const rawToken = await createSession(env, id);
         return json(
-          { user: { id, username, display_name: username, created_at: createdAt } },
+          { user: { id, username, display_name: username, avatar_url: null, created_at: createdAt } },
           201,
           { 'set-cookie': buildSessionCookie(rawToken, request, url) },
         );
@@ -374,7 +416,7 @@ export default {
           return json({ error: 'Enter your username and password.' }, 400);
         }
 
-        const user = await env.DB.prepare('SELECT id, username, display_name, password_hash, created_at FROM users WHERE username = ?')
+        const user = await env.DB.prepare('SELECT id, username, display_name, avatar_key, password_hash, created_at FROM users WHERE username = ?')
           .bind(username)
           .first<UserRow>();
 
@@ -389,6 +431,7 @@ export default {
               id: user.id,
               username: user.username,
               display_name: user.display_name || user.username,
+              avatar_url: buildAvatarUrl(user.avatar_key, env),
               created_at: user.created_at,
             },
           },
@@ -413,7 +456,101 @@ export default {
       if (url.pathname === '/api/auth/me' && request.method === 'GET') {
         const user = await getAuthenticatedUser(request, env);
         if (!user) return json({ error: 'Unauthorized.' }, 401);
-        return json({ user });
+        return json({
+          user: {
+            id: user.id,
+            username: user.username,
+            display_name: user.display_name,
+            avatar_url: user.avatar_url,
+            created_at: user.created_at,
+          },
+        });
+      }
+
+      if (url.pathname === '/api/auth/me/avatar' && request.method === 'PUT') {
+        if (!env.AVATARS) {
+          return json({ error: 'Avatar storage (AVATARS) is not configured.' }, 503);
+        }
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const contentType = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        const ext = AVATAR_MIME_EXT[contentType];
+        if (!ext) {
+          return json({ error: 'Avatar must be a WebP, PNG, JPEG, or GIF image.' }, 400);
+        }
+
+        const bytes = await request.arrayBuffer();
+        if (bytes.byteLength === 0) {
+          return json({ error: 'Avatar file is empty.' }, 400);
+        }
+        if (bytes.byteLength > AVATAR_MAX_BYTES) {
+          return json({ error: 'Avatar image must be 256 KB or smaller.' }, 400);
+        }
+
+        const newKey = `avatars/${user.id}/${crypto.randomUUID()}.${ext}`;
+        await env.AVATARS.put(newKey, bytes, { httpMetadata: { contentType } });
+        await env.DB.prepare('UPDATE users SET avatar_key = ? WHERE id = ?').bind(newKey, user.id).run();
+
+        if (user.avatar_key) {
+          try {
+            await env.AVATARS.delete(user.avatar_key);
+          } catch {
+            // Ignore cleanup failure for old avatar
+          }
+        }
+
+        return json({
+          user: {
+            id: user.id,
+            username: user.username,
+            display_name: user.display_name,
+            avatar_url: buildAvatarUrl(newKey, env),
+            created_at: user.created_at,
+          },
+        });
+      }
+
+      if (url.pathname === '/api/auth/me/avatar' && request.method === 'DELETE') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        await env.DB.prepare(`UPDATE users SET avatar_key = '' WHERE id = ?`).bind(user.id).run();
+        if (env.AVATARS && user.avatar_key) {
+          try {
+            await env.AVATARS.delete(user.avatar_key);
+          } catch {
+            // Ignore cleanup failure
+          }
+        }
+
+        return json({
+          user: {
+            id: user.id,
+            username: user.username,
+            display_name: user.display_name,
+            avatar_url: null,
+            created_at: user.created_at,
+          },
+        });
+      }
+
+      if (url.pathname.startsWith('/api/avatars/') && request.method === 'GET') {
+        if (!env.AVATARS) {
+          return json({ error: 'Avatar storage (AVATARS) is not configured.' }, 503);
+        }
+        const key = decodeURIComponent(url.pathname.slice('/api/avatars/'.length));
+        if (!key.startsWith('avatars/') || key.includes('..')) {
+          return json({ error: 'Not found.' }, 404);
+        }
+        const object = await env.AVATARS.get(key);
+        if (!object) {
+          return json({ error: 'Avatar not found.' }, 404);
+        }
+        const headers = new Headers();
+        headers.set('content-type', object.httpMetadata?.contentType || 'image/webp');
+        headers.set('cache-control', 'public, max-age=31536000, immutable');
+        return new Response(object.body, { status: 200, headers });
       }
 
       if (url.pathname === '/api/auth/me' && request.method === 'PATCH') {
@@ -468,6 +605,7 @@ export default {
             id: user.id,
             username: nextUsername,
             display_name: nextDisplayName,
+            avatar_url: user.avatar_url,
             created_at: user.created_at,
           },
         });
@@ -490,7 +628,7 @@ export default {
              ORDER BY conversations.created_at DESC`,
           ).bind(tokenHash, nowIso),
           env.DB.prepare(
-            `SELECT cm.conversation_id, users.id as user_id, users.username, users.display_name
+            `SELECT cm.conversation_id, users.id as user_id, users.username, users.display_name, users.avatar_key
              FROM conversation_members cm
              JOIN conversation_members self_cm ON self_cm.conversation_id = cm.conversation_id
              JOIN sessions ON sessions.user_id = self_cm.user_id
@@ -510,13 +648,14 @@ export default {
         if (!convRows.length) return json({ conversations: [] });
 
         const memberRows = memberRes.results as unknown as ConversationMemberRow[];
-        const membersByConv = new Map<string, { user_id: string; username: string; display_name: string }[]>();
+        const membersByConv = new Map<string, { user_id: string; username: string; display_name: string; avatar_url: string | null }[]>();
         for (const m of memberRows) {
           const list = membersByConv.get(m.conversation_id) ?? [];
           list.push({
             user_id: m.user_id,
             username: m.username,
             display_name: m.display_name || m.username,
+            avatar_url: buildAvatarUrl(m.avatar_key, env),
           });
           membersByConv.set(m.conversation_id, list);
         }
@@ -564,7 +703,7 @@ export default {
         ).bind(user.id, target.id).first<{ id: string }>();
 
         if (existing) {
-          const conversation = await loadConversationById(env.DB, existing.id);
+          const conversation = await loadConversationById(env, existing.id);
           return json({ conversation });
         }
 
@@ -580,7 +719,7 @@ export default {
           .bind(convId, target.id)
           .run();
 
-        const conversation = await loadConversationById(env.DB, convId);
+        const conversation = await loadConversationById(env, convId);
         return json({ conversation }, 201);
       }
 
@@ -627,7 +766,7 @@ export default {
             .run();
         }
 
-        const conversation = await loadConversationById(env.DB, convId);
+        const conversation = await loadConversationById(env, convId);
         return json({ conversation }, 201);
       }
 
@@ -675,7 +814,7 @@ export default {
         const membershipSubquery =
           'EXISTS (SELECT 1 FROM conversation_members JOIN sessions ON sessions.user_id = conversation_members.user_id WHERE conversation_members.conversation_id = ? AND sessions.token_hash = ? AND sessions.expires_at > ?)';
 
-        const selectFields = `SELECT messages.id, messages.conversation_id, messages.sender_username, users.display_name as sender_display_name, messages.body,
+        const selectFields = `SELECT messages.id, messages.conversation_id, messages.sender_username, users.display_name as sender_display_name, users.avatar_key as sender_avatar_key, messages.body,
            messages.reply_to_id, reply_msg.sender_username as reply_sender_username, reply_user.display_name as reply_sender_display_name, reply_msg.body as reply_body,
            messages.edited_at, messages.deleted_at, COALESCE(messages.updated_at, messages.created_at) as updated_at, messages.created_at
            FROM messages
@@ -738,6 +877,7 @@ export default {
             conversation_id: m.conversation_id,
             sender_username: m.sender_username,
             sender_display_name: m.sender_display_name || m.sender_username,
+            sender_avatar_url: buildAvatarUrl(m.sender_avatar_key, env),
             body: m.body,
             reply_to: m.reply_to_id
               ? m.reply_body !== null && m.reply_body !== undefined
@@ -784,7 +924,7 @@ export default {
 
         const batchStatements = [
           env.DB.prepare(
-            'SELECT users.username, users.display_name, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?',
+            'SELECT users.username, users.display_name, users.avatar_key, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?',
           ).bind(tokenHash),
           env.DB.prepare(
             `INSERT INTO messages (id, conversation_id, sender_username, body, reply_to_id, updated_at, created_at)
@@ -826,7 +966,7 @@ export default {
         const insertRes = results[1];
         const replyRes = replyToId ? results[2] : undefined;
 
-        const authRow = authRes.results[0] as { username: string; display_name: string | null; expires_at: string } | undefined;
+        const authRow = authRes.results[0] as { username: string; display_name: string | null; avatar_key?: string | null; expires_at: string } | undefined;
         if (!authRow) return json({ error: 'Unauthorized.' }, 401);
         if (Date.parse(authRow.expires_at) <= Date.now()) {
           await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
@@ -851,6 +991,7 @@ export default {
               conversation_id: conversationId,
               sender_username: authRow.username,
               sender_display_name: authRow.display_name || authRow.username,
+              sender_avatar_url: buildAvatarUrl(authRow.avatar_key, env),
               body,
               reply_to: replyRow
                 ? {

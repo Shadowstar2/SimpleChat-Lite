@@ -2,6 +2,7 @@ CREATE TABLE IF NOT EXISTS users (
   id text primary key,
   username text not null unique,
   display_name text not null default '',
+  avatar_key text not null default '',
   password_hash text not null,
   created_at text not null
 );

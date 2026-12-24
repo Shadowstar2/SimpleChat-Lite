@@ -18,8 +18,10 @@ import {
   loginUser,
   logoutUser,
   registerUser,
+  removeAvatar,
   sendMessage,
   updateProfile,
+  uploadAvatar,
 } from './lib/api';
 
 type AuthMode = 'login' | 'signup';
@@ -417,6 +419,7 @@ function App() {
       conversation_id: conversationId,
       sender_username: user.username,
       sender_display_name: user.display_name,
+      sender_avatar_url: user.avatar_url ?? null,
       body,
       reply_to: replyTarget
         ? {
@@ -621,6 +624,54 @@ function App() {
     }
   }
 
+  function applyUserAvatarUpdate(updated: User) {
+    setUser(updated);
+    setConversations(prev =>
+      prev.map(conv => ({
+        ...conv,
+        members: conv.members.map(m => (m.user_id === updated.id ? { ...m, avatar_url: updated.avatar_url ?? null } : m)),
+      })),
+    );
+    setMessages(prev =>
+      prev.map(msg =>
+        msg.sender_username === updated.username ? { ...msg, sender_avatar_url: updated.avatar_url ?? null } : msg,
+      ),
+    );
+    for (const convId of Object.keys(messageCacheRef.current)) {
+      messageCacheRef.current[convId] = messageCacheRef.current[convId].map(msg =>
+        msg.sender_username === updated.username ? { ...msg, sender_avatar_url: updated.avatar_url ?? null } : msg,
+      );
+    }
+  }
+
+  async function handleUploadAvatar(file: File) {
+    if (!user || modalBusy) return;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      const updated = await uploadAvatar(file);
+      applyUserAvatarUpdate(updated);
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to upload avatar.');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleRemoveAvatar() {
+    if (!user || modalBusy) return;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      const updated = await removeAvatar();
+      applyUserAvatarUpdate(updated);
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to remove avatar.');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
   async function handleLogout() {
     try {
       await logoutUser();
@@ -745,6 +796,7 @@ function App() {
         <ChatDialog
           modal={modal}
           setModal={setModal}
+          avatarUrl={user.avatar_url ?? null}
           username={username}
           setUsername={setUsername}
           displayName={displayName}
@@ -754,6 +806,8 @@ function App() {
           modalError={modalError}
           busy={modalBusy}
           onSaveSettings={handleSaveSettings}
+          onUploadAvatar={handleUploadAvatar}
+          onRemoveAvatar={handleRemoveAvatar}
           onCreateConversation={handleCreateConversation}
         />
       )}
