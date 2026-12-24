@@ -116,10 +116,16 @@ export async function leaveGroup(conversationId: string): Promise<void> {
   });
 }
 
-export async function fetchMessages(conversationId: string): Promise<ChatMessage[]> {
-  const data = await requestJson<{ messages: ChatMessage[] }>(
-    `/api/messages?conversationId=${encodeURIComponent(conversationId)}`,
-  );
+export async function fetchMessages(
+  conversationId: string,
+  options?: { after?: string; afterId?: string; signal?: AbortSignal },
+): Promise<ChatMessage[]> {
+  const params = new URLSearchParams({ conversationId });
+  if (options?.after) params.set('after', options.after);
+  if (options?.afterId) params.set('afterId', options.afterId);
+  const data = await requestJson<{ messages: ChatMessage[] }>(`/api/messages?${params.toString()}`, {
+    signal: options?.signal,
+  });
   return data.messages;
 }
 

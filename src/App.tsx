@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import AuthScreen from './components/AuthScreen';
 import Sidebar from './components/Sidebar';
 import MessagePane from './components/MessagePane';
@@ -68,6 +68,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const messageCacheRef = useRef<Record<string, ChatMessage[]>>({});
 
   useEffect(() => {
     let mounted = true;
@@ -132,11 +133,15 @@ function App() {
       setConversationsLoaded(false);
       setActive(null);
       setMessages([]);
+      messageCacheRef.current = {};
       return;
     }
 
     let live = true;
+    let inFlight = false;
     const load = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const list = await fetchConversations();
         if (live) {
@@ -145,15 +150,22 @@ function App() {
         }
       } catch (error) {
         if (live) setChatError(error instanceof Error ? error.message : 'Failed to load conversations.');
+      } finally {
+        inFlight = false;
       }
     };
     void load();
     const interval = window.setInterval(() => {
       void load();
     }, 5000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       live = false;
       window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [user]);
 
@@ -179,22 +191,72 @@ function App() {
     }
 
     let live = true;
+    let inFlight = false;
     const activeId = active.id;
-    setMessages([]);
+    const controller = new AbortController();
+    const cached = messageCacheRef.current[activeId] ?? [];
+    let lastConfirmed: { created_at: string; id: string } | null =
+      cached.length > 0
+        ? { created_at: cached[cached.length - 1].created_at, id: cached[cached.length - 1].id }
+        : null;
+
+    setMessages(cached);
+
     const load = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      const isIncremental = lastConfirmed !== null;
       try {
-        const list = await fetchMessages(activeId);
-        if (live) {
+        const list = await fetchMessages(
+          activeId,
+          lastConfirmed
+            ? { after: lastConfirmed.created_at, afterId: lastConfirmed.id, signal: controller.signal }
+            : { signal: controller.signal },
+        );
+        if (!live) return;
+        setChatError('');
+
+        if (isIncremental && list.length === 0) {
+          return;
+        }
+
+        if (list.length > 0) {
+          const newest = list[list.length - 1];
+          lastConfirmed = { created_at: newest.created_at, id: newest.id };
+        }
+
+        if (isIncremental) {
+          const prevCached = messageCacheRef.current[activeId] ?? [];
+          const seenIds = new Set(prevCached.map(msg => msg.id));
+          const added = list.filter(msg => !seenIds.has(msg.id));
+          if (added.length === 0) return;
+
+          const nextCached = [...prevCached, ...added].slice(-200);
+          messageCacheRef.current[activeId] = nextCached;
+
           setMessages(prev => {
-            const pending = prev.filter(msg => msg.pending && msg.conversation_id === activeId);
+            const addedIds = new Set(added.map(msg => msg.id));
+            const existingIds = new Set(prev.map(msg => msg.id));
+            const pending = prev.filter(msg => msg.pending && msg.conversation_id === activeId && !addedIds.has(msg.id));
+            const confirmed = prev.filter(msg => !msg.pending);
+            const newConfirmed = added.filter(msg => !existingIds.has(msg.id));
+            return [...confirmed, ...newConfirmed, ...pending];
+          });
+        } else {
+          messageCacheRef.current[activeId] = list;
+          setMessages(prev => {
+            const fetchedIds = new Set(list.map(msg => msg.id));
+            const pending = prev.filter(msg => msg.pending && msg.conversation_id === activeId && !fetchedIds.has(msg.id));
             return [...list, ...pending];
           });
-          setChatError('');
         }
       } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
         if (live) {
           setChatError(error instanceof Error ? error.message : 'Failed to load messages.');
         }
+      } finally {
+        inFlight = false;
       }
     };
 
@@ -202,10 +264,21 @@ function App() {
     const interval = window.setInterval(() => {
       void load();
     }, 1000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    const onFocus = () => {
+      void load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocus);
 
     return () => {
       live = false;
+      controller.abort();
       window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
     };
   }, [user, active]);
 
@@ -275,6 +348,10 @@ function App() {
 
     try {
       const created = await sendMessage(conversationId, body);
+      const cached = messageCacheRef.current[conversationId];
+      if (cached && !cached.some(msg => msg.id === created.id)) {
+        messageCacheRef.current[conversationId] = [...cached, created].slice(-200);
+      }
       setMessages(prev => {
         const alreadyInList = prev.some(msg => msg.id === created.id);
         if (alreadyInList) {
@@ -380,6 +457,7 @@ function App() {
       setConversationsLoaded(false);
       setActive(null);
       setMessages([]);
+      messageCacheRef.current = {};
       setDraft('');
       setChatError('');
       setMobileOpen(false);
@@ -436,7 +514,7 @@ function App() {
 
   const selectConversation = (conversation: Conversation | null, replace = false) => {
     setActive(conversation);
-    setMessages([]);
+    setMessages(conversation ? (messageCacheRef.current[conversation.id] ?? []) : []);
     setChatError('');
     syncChatUrl(conversation?.id ?? null, replace);
   };
