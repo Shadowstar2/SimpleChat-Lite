@@ -84,7 +84,7 @@ export default function Sidebar({
             }}
           >
             <Shield size={15} />
-            <span>Developer Admin</span>
+            <span>Developer Console</span>
             <span className="profile-shortcut-meta">All access</span>
           </button>
         )}

@@ -124,7 +124,7 @@ export default function ChatDialog({
                   : modal === 'group-settings'
                     ? `#${activeGroup?.name || 'Group'} settings`
                     : modal === 'admin'
-                      ? 'Developer Admin Console'
+                      ? 'Developer Console'
                       : 'Your profile'}
             </h2>
             <p>
