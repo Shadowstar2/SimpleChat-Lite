@@ -144,3 +144,5 @@
 .profile-card-bio p{margin:0;font-size:13px;line-height:1.5;color:#dcdee8;white-space:pre-wrap;overflow-wrap:anywhere}
 .profile-card-bio-empty{color:#777a8b !important;font-style:italic}
 .profile-friend-status{display:inline-flex;align-items:center;padding:8px 12px;border-radius:8px;background:#ffffff0c;color:#c7cad8;font-size:12.5px;font-weight:600}
+.modal-backdrop{overflow-y:auto}
+.modal{max-height:calc(100dvh - 36px);overflow-y:auto}
