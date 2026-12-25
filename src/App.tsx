@@ -3,6 +3,7 @@ import AuthScreen from './components/AuthScreen';
 import Sidebar from './components/Sidebar';
 import MessagePane from './components/MessagePane';
 import ChatDialog from './components/ChatDialog';
+import OnboardingModal from './components/OnboardingModal';
 import {
   ChatMessage,
   Conversation,
@@ -63,6 +64,7 @@ function App() {
   const [modal, setModal] = useState<Modal>(null);
   const [modalError, setModalError] = useState('');
   const [modalBusy, setModalBusy] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>(() =>
     window.location.pathname === '/register' ? 'signup' : 'login',
   );
@@ -398,6 +400,17 @@ function App() {
       setUsername(authenticated.username);
       setDisplayName(authenticated.display_name);
       setPassword('');
+      if (authMode === 'signup') {
+        try {
+          if (localStorage.getItem(`onboarding_done:${authenticated.id}`) !== '1') {
+            setModalError('');
+            setShowOnboarding(true);
+          }
+        } catch {
+          setModalError('');
+          setShowOnboarding(true);
+        }
+      }
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : 'Authentication failed.');
     } finally {
@@ -672,11 +685,44 @@ function App() {
     }
   }
 
+  async function handleSaveOnboardingDisplayName(nextDisplayName: string): Promise<boolean> {
+    if (!user || modalBusy) return false;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      const updated = await updateProfile({
+        username: user.username,
+        display_name: nextDisplayName,
+      });
+      setUser(updated);
+      setDisplayName(updated.display_name);
+      return true;
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to save display name.');
+      return false;
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  function finishOnboarding() {
+    if (user) {
+      try {
+        localStorage.setItem(`onboarding_done:${user.id}`, '1');
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    setModalError('');
+    setShowOnboarding(false);
+  }
+
   async function handleLogout() {
     try {
       await logoutUser();
     } finally {
       setUser(null);
+      setShowOnboarding(false);
       setConversations([]);
       setConversationsLoaded(false);
       setActive(null);
@@ -809,6 +855,17 @@ function App() {
           onUploadAvatar={handleUploadAvatar}
           onRemoveAvatar={handleRemoveAvatar}
           onCreateConversation={handleCreateConversation}
+        />
+      )}
+      {showOnboarding && (
+        <OnboardingModal
+          user={user}
+          busy={modalBusy}
+          error={modalError}
+          onSaveDisplayName={handleSaveOnboardingDisplayName}
+          onUploadAvatar={handleUploadAvatar}
+          onRemoveAvatar={handleRemoveAvatar}
+          onFinish={finishOnboarding}
         />
       )}
     </div>
