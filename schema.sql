@@ -24,7 +24,15 @@ CREATE TABLE IF NOT EXISTS conversations (
 CREATE TABLE IF NOT EXISTS conversation_members (
   conversation_id text not null references conversations(id) on delete cascade,
   user_id text not null references users(id) on delete cascade,
+  role text not null default 'member',
   primary key (conversation_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS friends (
+  user_id text not null references users(id) on delete cascade,
+  friend_id text not null references users(id) on delete cascade,
+  created_at text not null,
+  primary key (user_id, friend_id)
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -42,6 +50,7 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_conversation_members_user_id ON conversation_members(user_id);
+CREATE INDEX IF NOT EXISTS idx_friends_user_id ON friends(user_id);
 CREATE INDEX IF NOT EXISTS idx_messages_conversation_created_at ON messages(conversation_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_conversation_updated_at ON messages(conversation_id, updated_at);
 CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at);

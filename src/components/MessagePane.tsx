@@ -1,5 +1,5 @@
 import { FormEvent, ReactNode, RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AtSign, Check, CornerUpLeft, Hash, LogOut, Menu, MessageCircle, Pencil, Plus, Reply, Send, Trash2, Users, X } from 'lucide-react';
+import { AtSign, Check, CornerUpLeft, Hash, LogOut, Menu, MessageCircle, Pencil, Plus, Reply, Send, Settings, Trash2, Users, X } from 'lucide-react';
 import { ChatMessage, Conversation } from '../lib/api';
 
 const MENTION_SPLIT_REGEX = /(@(?:everyone|[a-z0-9_]{3,20}))/gi;
@@ -252,6 +252,7 @@ type MessagePaneProps = {
   active: Conversation | null;
   title: string;
   messages: ChatMessage[];
+  currentUserId: string;
   currentUsername: string;
   mobileOpen: boolean;
   setMobileOpen: (open: boolean) => void;
@@ -266,6 +267,7 @@ type MessagePaneProps = {
   onNewChat: () => void;
   onNewGroup: () => void;
   onNewDm: () => void;
+  onOpenGroupSettings: () => void;
   onLeaveGroup: () => void;
   chatError: string;
 };
@@ -274,6 +276,7 @@ export default function MessagePane({
   active,
   title,
   messages,
+  currentUserId,
   currentUsername,
   mobileOpen,
   setMobileOpen,
@@ -288,6 +291,7 @@ export default function MessagePane({
   onNewChat,
   onNewGroup,
   onNewDm,
+  onOpenGroupSettings,
   onLeaveGroup,
   chatError,
 }: MessagePaneProps) {
@@ -433,6 +437,13 @@ export default function MessagePane({
     return () => observer.disconnect();
   }, [active?.id]);
 
+  const currentMember = active?.members.find(member => member.user_id === currentUserId);
+  const currentUserRole = currentMember?.role || 'member';
+  const memberRoleByUsername = useMemo(
+    () => new Map(active?.members.map(member => [member.username, member.role || 'member']) ?? []),
+    [active?.members],
+  );
+
   const dmPeerHandles =
     active && !active.is_group
       ? active.members
@@ -457,11 +468,23 @@ export default function MessagePane({
           <strong>{title}</strong>
           {dmPeerHandles && <span className="channel-username">{dmPeerHandles}</span>}
           <span className="online-dot" />
+          {active?.is_group && (
+            <button
+              type="button"
+              className="topbar-btn"
+              onClick={onOpenGroupSettings}
+              title="Chat settings and members"
+            >
+              <Settings size={14} />
+              <span>Chat settings</span>
+            </button>
+          )}
         </div>
         <div className="top-actions">
           {active?.is_group && (
-            <button type="button" className="icon-btn" title="Leave group" onClick={onLeaveGroup}>
-              <LogOut size={16} />
+            <button type="button" className="topbar-btn danger" onClick={onLeaveGroup}>
+              <LogOut size={14} />
+              <span>Leave group</span>
             </button>
           )}
           <span className="secure-label">
@@ -495,6 +518,13 @@ export default function MessagePane({
             )}
             {messages.map((message, index) => {
               const mine = message.sender_username === currentUsername;
+              const senderRole = memberRoleByUsername.get(message.sender_username) || 'member';
+              const canDelete =
+                mine ||
+                Boolean(
+                  active.is_group &&
+                    (currentUserRole === 'owner' || (currentUserRole === 'admin' && senderRole === 'member')),
+                );
               const senderName = message.sender_display_name || message.sender_username;
               const isEditing = editingId === message.id;
               const isConfirmingDelete = confirmDeleteId === message.id;
@@ -566,30 +596,30 @@ export default function MessagePane({
                                 <Reply size={14} />
                               </button>
                               {mine && (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="message-action-btn"
-                                    title="Edit"
-                                    aria-label="Edit message"
-                                    onClick={() => {
-                                      setConfirmDeleteId(null);
-                                      setEditingId(message.id);
-                                      setEditDraft(message.body);
-                                    }}
-                                  >
-                                    <Pencil size={13} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="message-action-btn danger"
-                                    title="Delete"
-                                    aria-label="Delete message"
-                                    onClick={() => setConfirmDeleteId(message.id)}
-                                  >
-                                    <Trash2 size={13} />
-                                  </button>
-                                </>
+                                <button
+                                  type="button"
+                                  className="message-action-btn"
+                                  title="Edit"
+                                  aria-label="Edit message"
+                                  onClick={() => {
+                                    setConfirmDeleteId(null);
+                                    setEditingId(message.id);
+                                    setEditDraft(message.body);
+                                  }}
+                                >
+                                  <Pencil size={13} />
+                                </button>
+                              )}
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  className="message-action-btn danger"
+                                  title="Delete"
+                                  aria-label="Delete message"
+                                  onClick={() => setConfirmDeleteId(message.id)}
+                                >
+                                  <Trash2 size={13} />
+                                </button>
                               )}
                             </>
                           )}

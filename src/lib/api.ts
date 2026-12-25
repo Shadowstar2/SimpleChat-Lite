@@ -6,11 +6,22 @@ export type User = {
   created_at: string;
 };
 
+export type MemberRole = 'owner' | 'admin' | 'member';
+
 export type ConversationMember = {
   user_id: string;
   username: string;
   display_name: string;
   avatar_url?: string | null;
+  role?: MemberRole;
+};
+
+export type Friend = {
+  user_id: string;
+  username: string;
+  display_name: string;
+  avatar_url?: string | null;
+  created_at: string;
 };
 
 export type Conversation = {
@@ -185,6 +196,72 @@ export async function createGroup(name: string, members: string[]): Promise<Conv
 export async function leaveGroup(conversationId: string): Promise<void> {
   await requestJson<{ ok: boolean }>(`/api/conversations/${encodeURIComponent(conversationId)}/leave`, {
     method: 'POST',
+  });
+}
+
+export async function renameGroup(conversationId: string, name: string): Promise<Conversation> {
+  const data = await requestJson<{ conversation: Conversation }>(
+    `/api/conversations/${encodeURIComponent(conversationId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    },
+  );
+  return data.conversation;
+}
+
+export async function addGroupMember(conversationId: string, username: string): Promise<Conversation> {
+  const data = await requestJson<{ conversation: Conversation }>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/members`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ username }),
+    },
+  );
+  return data.conversation;
+}
+
+export async function updateGroupMemberRole(
+  conversationId: string,
+  userId: string,
+  role: 'admin' | 'member',
+): Promise<Conversation> {
+  const data = await requestJson<{ conversation: Conversation }>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/members/${encodeURIComponent(userId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    },
+  );
+  return data.conversation;
+}
+
+export async function removeGroupMember(conversationId: string, userId: string): Promise<Conversation> {
+  const data = await requestJson<{ conversation: Conversation }>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/members/${encodeURIComponent(userId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+  return data.conversation;
+}
+
+export async function fetchFriends(): Promise<Friend[]> {
+  const data = await requestJson<{ friends: Friend[] }>('/api/friends');
+  return data.friends;
+}
+
+export async function addFriend(username: string): Promise<Friend> {
+  const data = await requestJson<{ friend: Friend }>('/api/friends', {
+    method: 'POST',
+    body: JSON.stringify({ username }),
+  });
+  return data.friend;
+}
+
+export async function removeFriend(friendId: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/friends/${encodeURIComponent(friendId)}`, {
+    method: 'DELETE',
   });
 }
 

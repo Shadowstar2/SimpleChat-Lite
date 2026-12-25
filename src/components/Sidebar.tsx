@@ -1,4 +1,4 @@
-import { ChevronDown, LogOut, Plus, Search, Settings } from 'lucide-react';
+import { ChevronDown, LogOut, Plus, Search, Settings, User as UserIcon } from 'lucide-react';
 import { Conversation, User } from '../lib/api';
 import Brand from './Brand';
 import ChannelList from './ChannelList';
@@ -8,6 +8,7 @@ type SidebarProps = {
   dms: Conversation[];
   active: Conversation | null;
   user: User;
+  friendCount: number;
   search: string;
   setSearch: (value: string) => void;
   mobileOpen: boolean;
@@ -24,6 +25,7 @@ export default function Sidebar({
   dms,
   active,
   user,
+  friendCount,
   search,
   setSearch,
   mobileOpen,
@@ -52,6 +54,18 @@ export default function Sidebar({
         </a>
       </div>
       <div className="side-scroll">
+        <button
+          type="button"
+          className="profile-shortcut-btn"
+          onClick={() => {
+            open('settings');
+            setMobileOpen(false);
+          }}
+        >
+          <UserIcon size={15} />
+          <span>Your profile</span>
+          <span className="profile-shortcut-meta">{friendCount} {friendCount === 1 ? 'friend' : 'friends'}</span>
+        </button>
         <nav className="sidebar-legal-links" aria-label="Site information">
           <a href="/terms"><span>Terms of Service</span><span aria-hidden="true">↗</span></a>
           <a href="/changelog"><span>Changelog</span><span aria-hidden="true">↗</span></a>

@@ -7,12 +7,16 @@ import OnboardingModal from './components/OnboardingModal';
 import {
   ChatMessage,
   Conversation,
+  Friend,
   User,
+  addFriend,
+  addGroupMember,
   createDm,
   createGroup,
   deleteMessage,
   editMessage,
   fetchConversations,
+  fetchFriends,
   fetchMessages,
   getCurrentUser,
   leaveGroup,
@@ -20,13 +24,17 @@ import {
   logoutUser,
   registerUser,
   removeAvatar,
+  removeFriend,
+  removeGroupMember,
+  renameGroup,
   sendMessage,
+  updateGroupMemberRole,
   updateProfile,
   uploadAvatar,
 } from './lib/api';
 
 type AuthMode = 'login' | 'signup';
-type Modal = 'group' | 'dm' | 'settings' | null;
+type Modal = 'group' | 'dm' | 'settings' | 'group-settings' | null;
 
 const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
 
@@ -56,6 +64,7 @@ function App() {
   const [checkingSession, setCheckingSession] = useState(true);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [conversationsLoaded, setConversationsLoaded] = useState(false);
+  const [friends, setFriends] = useState<Friend[]>([]);
   const [active, setActive] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatError, setChatError] = useState('');
@@ -139,6 +148,7 @@ function App() {
     if (!user) {
       setConversations([]);
       setConversationsLoaded(false);
+      setFriends([]);
       setActive(null);
       setMessages([]);
       setReplyingTo(null);
@@ -164,6 +174,13 @@ function App() {
       }
     };
     void load();
+    void fetchFriends()
+      .then(list => {
+        if (live) setFriends(list);
+      })
+      .catch(() => {
+        // Ignore initial friend load errors
+      });
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void load();
@@ -599,6 +616,120 @@ function App() {
     }
   }
 
+  function syncUpdatedConversation(updated: Conversation) {
+    setConversations(prev => prev.map(c => (c.id === updated.id ? updated : c)));
+    setActive(prev => (prev?.id === updated.id ? updated : prev));
+  }
+
+  async function handleRenameGroup(name: string) {
+    if (!active || !active.is_group || modalBusy) return;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      const updated = await renameGroup(active.id, name);
+      syncUpdatedConversation(updated);
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to rename group.');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleAddGroupMember(memberUsername: string): Promise<boolean> {
+    if (!active || !active.is_group || modalBusy) return false;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      const updated = await addGroupMember(active.id, memberUsername);
+      syncUpdatedConversation(updated);
+      return true;
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to add member.');
+      return false;
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleUpdateMemberRole(userId: string, role: 'admin' | 'member') {
+    if (!active || !active.is_group || modalBusy) return;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      const updated = await updateGroupMemberRole(active.id, userId, role);
+      syncUpdatedConversation(updated);
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to update role.');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleRemoveGroupMember(userId: string) {
+    if (!active || !active.is_group || modalBusy) return;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      const updated = await removeGroupMember(active.id, userId);
+      syncUpdatedConversation(updated);
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to remove member.');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleAddFriend(friendUsername: string): Promise<boolean> {
+    if (modalBusy) return false;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      const friend = await addFriend(friendUsername);
+      setFriends(prev => {
+        if (prev.some(f => f.user_id === friend.user_id)) return prev;
+        return [...prev, friend].sort((a, b) => a.display_name.localeCompare(b.display_name));
+      });
+      return true;
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to add friend.');
+      return false;
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleRemoveFriend(friendId: string) {
+    if (modalBusy) return;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      await removeFriend(friendId);
+      setFriends(prev => prev.filter(f => f.user_id !== friendId));
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to remove friend.');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleMessageFriend(friendUsername: string) {
+    if (modalBusy) return;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      const conversation = await createDm(friendUsername);
+      const list = await fetchConversations();
+      setConversations(list);
+      const selected = list.find(c => c.id === conversation.id) || conversation;
+      selectConversation(selected);
+      setModal(null);
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to open DM.');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
   async function handleSaveSettings(event: FormEvent) {
     event.preventDefault();
     if (!user || modalBusy) return;
@@ -725,6 +856,7 @@ function App() {
       setShowOnboarding(false);
       setConversations([]);
       setConversationsLoaded(false);
+      setFriends([]);
       setActive(null);
       setMessages([]);
       setReplyingTo(null);
@@ -807,6 +939,7 @@ function App() {
         dms={dms}
         active={active}
         user={user}
+        friendCount={friends.length}
         search={search}
         setSearch={setSearch}
         mobileOpen={mobileOpen}
@@ -821,6 +954,7 @@ function App() {
         active={active}
         title={title}
         messages={messages}
+        currentUserId={user.id}
         currentUsername={user.username}
         mobileOpen={mobileOpen}
         setMobileOpen={setMobileOpen}
@@ -835,6 +969,7 @@ function App() {
         onNewChat={() => openModal(active?.is_group ? 'group' : 'dm')}
         onNewGroup={() => openModal('group')}
         onNewDm={() => openModal('dm')}
+        onOpenGroupSettings={() => openModal('group-settings')}
         onLeaveGroup={handleLeaveGroup}
         chatError={chatError}
       />
@@ -843,6 +978,9 @@ function App() {
           modal={modal}
           setModal={setModal}
           avatarUrl={user.avatar_url ?? null}
+          currentUserId={user.id}
+          activeGroup={active?.is_group ? active : null}
+          friends={friends}
           username={username}
           setUsername={setUsername}
           displayName={displayName}
@@ -854,6 +992,13 @@ function App() {
           onSaveSettings={handleSaveSettings}
           onUploadAvatar={handleUploadAvatar}
           onRemoveAvatar={handleRemoveAvatar}
+          onAddFriend={handleAddFriend}
+          onRemoveFriend={handleRemoveFriend}
+          onMessageFriend={handleMessageFriend}
+          onRenameGroup={handleRenameGroup}
+          onAddGroupMember={handleAddGroupMember}
+          onUpdateMemberRole={handleUpdateMemberRole}
+          onRemoveGroupMember={handleRemoveGroupMember}
           onCreateConversation={handleCreateConversation}
         />
       )}

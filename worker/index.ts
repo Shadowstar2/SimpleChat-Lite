@@ -72,12 +72,15 @@ type ConversationRow = {
   created_at: string;
 };
 
+type MemberRole = 'owner' | 'admin' | 'member';
+
 type ConversationMemberRow = {
   conversation_id: string;
   user_id: string;
   username: string;
   display_name: string | null;
   avatar_key?: string | null;
+  role?: string | null;
 };
 
 type MessageRow = {
@@ -125,11 +128,15 @@ async function ensureSchema(db: D1Database): Promise<void> {
   if (schemaEnsured) return;
   const cols = await db
     .prepare(
-      `SELECT (SELECT count(*) FROM pragma_table_info('messages') WHERE name IN ('reply_to_id', 'edited_at', 'deleted_at', 'updated_at')) + (SELECT count(*) FROM pragma_table_info('users') WHERE name = 'avatar_key') AS count`,
+      `SELECT
+         (SELECT count(*) FROM pragma_table_info('messages') WHERE name IN ('reply_to_id', 'edited_at', 'deleted_at', 'updated_at')) +
+         (SELECT count(*) FROM pragma_table_info('users') WHERE name = 'avatar_key') +
+         (SELECT count(*) FROM pragma_table_info('conversation_members') WHERE name = 'role') +
+         (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'friends') AS count`,
     )
     .first<{ count: number }>();
 
-  if ((cols?.count ?? 0) === 5) {
+  if ((cols?.count ?? 0) === 7) {
     schemaEnsured = true;
     return;
   }
@@ -138,11 +145,13 @@ async function ensureSchema(db: D1Database): Promise<void> {
     db.prepare(`CREATE TABLE IF NOT EXISTS users (id text primary key, username text not null unique, display_name text not null default '', avatar_key text not null default '', password_hash text not null, created_at text not null)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS sessions (token_hash text primary key, user_id text not null references users(id) on delete cascade, expires_at text not null)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS conversations (id text primary key, is_group integer not null default 0, name text not null default '', created_by text not null references users(id) on delete cascade, created_at text not null)`),
-    db.prepare(`CREATE TABLE IF NOT EXISTS conversation_members (conversation_id text not null references conversations(id) on delete cascade, user_id text not null references users(id) on delete cascade, primary key (conversation_id, user_id))`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS conversation_members (conversation_id text not null references conversations(id) on delete cascade, user_id text not null references users(id) on delete cascade, role text not null default 'member', primary key (conversation_id, user_id))`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS friends (user_id text not null references users(id) on delete cascade, friend_id text not null references users(id) on delete cascade, created_at text not null, primary key (user_id, friend_id))`),
     db.prepare(`CREATE TABLE IF NOT EXISTS messages (id text primary key, conversation_id text references conversations(id) on delete cascade, sender_username text not null, body text not null, reply_to_id text references messages(id) on delete set null, edited_at text, deleted_at text, updated_at text, created_at text not null)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_conversation_members_user_id ON conversation_members(user_id)`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_friends_user_id ON friends(user_id)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_messages_conversation_created_at ON messages(conversation_id, created_at)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at)`),
   ]);
@@ -150,6 +159,7 @@ async function ensureSchema(db: D1Database): Promise<void> {
   const alterColumns = [
     `ALTER TABLE users ADD COLUMN display_name text not null default ''`,
     `ALTER TABLE users ADD COLUMN avatar_key text not null default ''`,
+    `ALTER TABLE conversation_members ADD COLUMN role text not null default 'member'`,
     `ALTER TABLE messages ADD COLUMN conversation_id text references conversations(id) on delete cascade`,
     `ALTER TABLE messages ADD COLUMN reply_to_id text references messages(id) on delete set null`,
     `ALTER TABLE messages ADD COLUMN edited_at text`,
@@ -167,6 +177,17 @@ async function ensureSchema(db: D1Database): Promise<void> {
   await db.batch([
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_messages_conversation_updated_at ON messages(conversation_id, updated_at)`),
     db.prepare(`UPDATE messages SET updated_at = created_at WHERE updated_at IS NULL`),
+    db.prepare(
+      `UPDATE conversation_members
+       SET role = 'owner'
+       WHERE role = 'member'
+         AND EXISTS (
+           SELECT 1 FROM conversations
+           WHERE conversations.id = conversation_members.conversation_id
+             AND conversations.is_group = 1
+             AND conversations.created_by = conversation_members.user_id
+         )`,
+    ),
   ]);
 
   schemaEnsured = true;
@@ -329,7 +350,7 @@ async function loadConversationById(env: Env, conversationId: string) {
     .first<ConversationRow>();
   if (!conv) return null;
   const { results: members } = await env.DB.prepare(
-    'SELECT conversation_members.conversation_id, users.id as user_id, users.username, users.display_name, users.avatar_key FROM conversation_members JOIN users ON users.id = conversation_members.user_id WHERE conversation_members.conversation_id = ?',
+    'SELECT conversation_members.conversation_id, conversation_members.role, users.id as user_id, users.username, users.display_name, users.avatar_key FROM conversation_members JOIN users ON users.id = conversation_members.user_id WHERE conversation_members.conversation_id = ?',
   ).bind(conversationId).all<ConversationMemberRow>();
 
   return {
@@ -343,6 +364,7 @@ async function loadConversationById(env: Env, conversationId: string) {
       username: member.username,
       display_name: member.display_name || member.username,
       avatar_url: buildAvatarUrl(member.avatar_key, env),
+      role: (member.role || 'member') as MemberRole,
     })),
   };
 }
@@ -628,7 +650,7 @@ export default {
              ORDER BY conversations.created_at DESC`,
           ).bind(tokenHash, nowIso),
           env.DB.prepare(
-            `SELECT cm.conversation_id, users.id as user_id, users.username, users.display_name, users.avatar_key
+            `SELECT cm.conversation_id, cm.role, users.id as user_id, users.username, users.display_name, users.avatar_key
              FROM conversation_members cm
              JOIN conversation_members self_cm ON self_cm.conversation_id = cm.conversation_id
              JOIN sessions ON sessions.user_id = self_cm.user_id
@@ -648,7 +670,7 @@ export default {
         if (!convRows.length) return json({ conversations: [] });
 
         const memberRows = memberRes.results as unknown as ConversationMemberRow[];
-        const membersByConv = new Map<string, { user_id: string; username: string; display_name: string; avatar_url: string | null }[]>();
+        const membersByConv = new Map<string, { user_id: string; username: string; display_name: string; avatar_url: string | null; role: MemberRole }[]>();
         for (const m of memberRows) {
           const list = membersByConv.get(m.conversation_id) ?? [];
           list.push({
@@ -656,6 +678,7 @@ export default {
             username: m.username,
             display_name: m.display_name || m.username,
             avatar_url: buildAvatarUrl(m.avatar_key, env),
+            role: (m.role || 'member') as MemberRole,
           });
           membersByConv.set(m.conversation_id, list);
         }
@@ -761,8 +784,9 @@ export default {
           .run();
 
         for (const memberId of memberIds) {
-          await env.DB.prepare('INSERT INTO conversation_members (conversation_id, user_id) VALUES (?, ?)')
-            .bind(convId, memberId)
+          const role: MemberRole = memberId === user.id ? 'owner' : 'member';
+          await env.DB.prepare('INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)')
+            .bind(convId, memberId, role)
             .run();
         }
 
@@ -783,16 +807,280 @@ export default {
           return json({ error: 'Group conversation not found.' }, 404);
         }
 
+        const selfMembership = await env.DB.prepare(
+          'SELECT role FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+        ).bind(conversationId, user.id).first<{ role: string }>();
+
         await env.DB.prepare('DELETE FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
           .bind(conversationId, user.id)
           .run();
 
-        const remaining = await env.DB.prepare('SELECT count(*) as count FROM conversation_members WHERE conversation_id = ?')
-          .bind(conversationId)
-          .first<{ count: number }>();
-        if (!remaining || remaining.count === 0) {
+        const nextCandidate = await env.DB.prepare(
+          `SELECT user_id FROM conversation_members
+           WHERE conversation_id = ?
+           ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END ASC
+           LIMIT 1`,
+        ).bind(conversationId).first<{ user_id: string }>();
+
+        if (!nextCandidate) {
           await env.DB.prepare('DELETE FROM conversations WHERE id = ?').bind(conversationId).run();
+        } else if (selfMembership?.role === 'owner') {
+          await env.DB.prepare(`UPDATE conversation_members SET role = 'owner' WHERE conversation_id = ? AND user_id = ?`)
+            .bind(conversationId, nextCandidate.user_id)
+            .run();
         }
+
+        return json({ ok: true });
+      }
+
+      const convMatch = url.pathname.match(/^\/api\/conversations\/([^/]+)$/);
+      if (convMatch && request.method === 'PATCH') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const conversationId = decodeURIComponent(convMatch[1]);
+        const body = await parseJsonBody<{ name?: unknown }>(request);
+        if (!body) return json({ error: 'Invalid JSON request body.' }, 400);
+
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        if (!name || name.length > 64) {
+          return json({ error: 'Group name must be 1–64 characters.' }, 400);
+        }
+
+        const conv = await env.DB.prepare(
+          `SELECT conversations.id, conversations.is_group, conversation_members.role
+           FROM conversations
+           JOIN conversation_members ON conversation_members.conversation_id = conversations.id
+           WHERE conversations.id = ? AND conversation_members.user_id = ?`,
+        ).bind(conversationId, user.id).first<{ id: string; is_group: number; role: string }>();
+
+        if (!conv || !conv.is_group) {
+          return json({ error: 'Group conversation not found.' }, 404);
+        }
+        if (conv.role !== 'owner' && conv.role !== 'admin') {
+          return json({ error: 'Only group owners and admins can rename this group.' }, 403);
+        }
+
+        await env.DB.prepare('UPDATE conversations SET name = ? WHERE id = ?').bind(name, conversationId).run();
+        const conversation = await loadConversationById(env, conversationId);
+        return json({ conversation });
+      }
+
+      const convMembersMatch = url.pathname.match(/^\/api\/conversations\/([^/]+)\/members$/);
+      if (convMembersMatch && request.method === 'POST') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const conversationId = decodeURIComponent(convMembersMatch[1]);
+        const body = await parseJsonBody<{ username?: unknown }>(request);
+        if (!body) return json({ error: 'Invalid JSON request body.' }, 400);
+
+        const targetUsername = normalizeUsername(body.username);
+        if (!USERNAME_REGEX.test(targetUsername)) {
+          return json({ error: 'Enter a valid username (3–20 characters).' }, 400);
+        }
+
+        const conv = await env.DB.prepare(
+          `SELECT conversations.id, conversations.is_group, conversation_members.role
+           FROM conversations
+           JOIN conversation_members ON conversation_members.conversation_id = conversations.id
+           WHERE conversations.id = ? AND conversation_members.user_id = ?`,
+        ).bind(conversationId, user.id).first<{ id: string; is_group: number; role: string }>();
+
+        if (!conv || !conv.is_group) {
+          return json({ error: 'Group conversation not found.' }, 404);
+        }
+        if (conv.role !== 'owner' && conv.role !== 'admin') {
+          return json({ error: 'Only group owners and admins can add members.' }, 403);
+        }
+
+        const targetUser = await env.DB.prepare('SELECT id FROM users WHERE username = ?')
+          .bind(targetUsername)
+          .first<{ id: string }>();
+        if (!targetUser) {
+          return json({ error: `No user found with username @${targetUsername}.` }, 404);
+        }
+
+        const existingMember = await env.DB.prepare(
+          'SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+        ).bind(conversationId, targetUser.id).first();
+        if (existingMember) {
+          return json({ error: `@${targetUsername} is already in this group.` }, 409);
+        }
+
+        await env.DB.prepare(`INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, 'member')`)
+          .bind(conversationId, targetUser.id)
+          .run();
+
+        const conversation = await loadConversationById(env, conversationId);
+        return json({ conversation }, 201);
+      }
+
+      const convMemberRoleMatch = url.pathname.match(/^\/api\/conversations\/([^/]+)\/members\/([^/]+)$/);
+      if (convMemberRoleMatch && request.method === 'PATCH') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const conversationId = decodeURIComponent(convMemberRoleMatch[1]);
+        const targetUserId = decodeURIComponent(convMemberRoleMatch[2]);
+        const body = await parseJsonBody<{ role?: unknown }>(request);
+        if (!body) return json({ error: 'Invalid JSON request body.' }, 400);
+
+        const nextRole = body.role === 'admin' || body.role === 'member' ? body.role : null;
+        if (!nextRole) {
+          return json({ error: 'Role must be admin or member.' }, 400);
+        }
+
+        const selfMembership = await env.DB.prepare(
+          `SELECT conversations.is_group, conversation_members.role
+           FROM conversations
+           JOIN conversation_members ON conversation_members.conversation_id = conversations.id
+           WHERE conversations.id = ? AND conversation_members.user_id = ?`,
+        ).bind(conversationId, user.id).first<{ is_group: number; role: string }>();
+
+        if (!selfMembership || !selfMembership.is_group) {
+          return json({ error: 'Group conversation not found.' }, 404);
+        }
+        if (selfMembership.role !== 'owner') {
+          return json({ error: 'Only the group owner can change member roles.' }, 403);
+        }
+        if (targetUserId === user.id) {
+          return json({ error: 'You cannot change your own owner role.' }, 400);
+        }
+
+        const targetMembership = await env.DB.prepare(
+          'SELECT role FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+        ).bind(conversationId, targetUserId).first<{ role: string }>();
+        if (!targetMembership) {
+          return json({ error: 'Member not found.' }, 404);
+        }
+        if (targetMembership.role === 'owner') {
+          return json({ error: 'Cannot change another owner role.' }, 403);
+        }
+
+        await env.DB.prepare('UPDATE conversation_members SET role = ? WHERE conversation_id = ? AND user_id = ?')
+          .bind(nextRole, conversationId, targetUserId)
+          .run();
+
+        const conversation = await loadConversationById(env, conversationId);
+        return json({ conversation });
+      }
+
+      if (convMemberRoleMatch && request.method === 'DELETE') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const conversationId = decodeURIComponent(convMemberRoleMatch[1]);
+        const targetUserId = decodeURIComponent(convMemberRoleMatch[2]);
+
+        const selfMembership = await env.DB.prepare(
+          `SELECT conversations.is_group, conversation_members.role
+           FROM conversations
+           JOIN conversation_members ON conversation_members.conversation_id = conversations.id
+           WHERE conversations.id = ? AND conversation_members.user_id = ?`,
+        ).bind(conversationId, user.id).first<{ is_group: number; role: string }>();
+
+        if (!selfMembership || !selfMembership.is_group) {
+          return json({ error: 'Group conversation not found.' }, 404);
+        }
+        if (selfMembership.role !== 'owner' && selfMembership.role !== 'admin') {
+          return json({ error: 'Only group owners and admins can remove members.' }, 403);
+        }
+        if (targetUserId === user.id) {
+          return json({ error: 'Use Leave group to leave the conversation.' }, 400);
+        }
+
+        const targetMembership = await env.DB.prepare(
+          'SELECT role FROM conversation_members WHERE conversation_id = ? AND user_id = ?',
+        ).bind(conversationId, targetUserId).first<{ role: string }>();
+        if (!targetMembership) {
+          return json({ error: 'Member not found.' }, 404);
+        }
+        if (targetMembership.role === 'owner' || (selfMembership.role === 'admin' && targetMembership.role === 'admin')) {
+          return json({ error: 'You do not have permission to remove this member.' }, 403);
+        }
+
+        await env.DB.prepare('DELETE FROM conversation_members WHERE conversation_id = ? AND user_id = ?')
+          .bind(conversationId, targetUserId)
+          .run();
+
+        const conversation = await loadConversationById(env, conversationId);
+        return json({ conversation });
+      }
+
+      if (url.pathname === '/api/friends' && request.method === 'GET') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const { results } = await env.DB.prepare(
+          `SELECT users.id as user_id, users.username, users.display_name, users.avatar_key, friends.created_at
+           FROM friends
+           JOIN users ON users.id = friends.friend_id
+           WHERE friends.user_id = ?
+           ORDER BY COALESCE(NULLIF(users.display_name, ''), users.username) COLLATE NOCASE ASC`,
+        ).bind(user.id).all<{ user_id: string; username: string; display_name: string | null; avatar_key: string | null; created_at: string }>();
+
+        return json({
+          friends: results.map(f => ({
+            user_id: f.user_id,
+            username: f.username,
+            display_name: f.display_name || f.username,
+            avatar_url: buildAvatarUrl(f.avatar_key, env),
+            created_at: f.created_at,
+          })),
+        });
+      }
+
+      if (url.pathname === '/api/friends' && request.method === 'POST') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const body = await parseJsonBody<{ username?: unknown }>(request);
+        if (!body) return json({ error: 'Invalid JSON request body.' }, 400);
+
+        const targetUsername = normalizeUsername(body.username);
+        if (!USERNAME_REGEX.test(targetUsername)) {
+          return json({ error: 'Enter a valid username (3–20 characters).' }, 400);
+        }
+        if (targetUsername === user.username) {
+          return json({ error: "You can't add yourself as a friend." }, 400);
+        }
+
+        const target = await env.DB.prepare('SELECT id, username, display_name, avatar_key FROM users WHERE username = ?')
+          .bind(targetUsername)
+          .first<{ id: string; username: string; display_name: string | null; avatar_key: string | null }>();
+        if (!target) {
+          return json({ error: `No user found with username @${targetUsername}.` }, 404);
+        }
+
+        const createdAt = new Date().toISOString();
+        await env.DB.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)')
+          .bind(user.id, target.id, createdAt)
+          .run();
+
+        return json(
+          {
+            friend: {
+              user_id: target.id,
+              username: target.username,
+              display_name: target.display_name || target.username,
+              avatar_url: buildAvatarUrl(target.avatar_key, env),
+              created_at: createdAt,
+            },
+          },
+          201,
+        );
+      }
+
+      const friendMatch = url.pathname.match(/^\/api\/friends\/([^/]+)$/);
+      if (friendMatch && request.method === 'DELETE') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const friendId = decodeURIComponent(friendMatch[1]);
+        await env.DB.prepare('DELETE FROM friends WHERE user_id = ? AND friend_id = ?')
+          .bind(user.id, friendId)
+          .run();
 
         return json({ ok: true });
       }
@@ -1079,13 +1367,31 @@ export default {
              SET body = '', deleted_at = ?, updated_at = ?
              WHERE id = ?
                AND deleted_at IS NULL
-               AND sender_username = (
-                 SELECT users.username
-                 FROM sessions
-                 JOIN users ON users.id = sessions.user_id
-                 WHERE sessions.token_hash = ? AND sessions.expires_at > ?
+               AND (
+                 sender_username = (
+                   SELECT users.username
+                   FROM sessions
+                   JOIN users ON users.id = sessions.user_id
+                   WHERE sessions.token_hash = ? AND sessions.expires_at > ?
+                 )
+                 OR EXISTS (
+                   SELECT 1
+                   FROM conversations c
+                   JOIN conversation_members actor_cm ON actor_cm.conversation_id = c.id
+                   JOIN sessions s ON s.user_id = actor_cm.user_id
+                   LEFT JOIN users sender_u ON sender_u.username = messages.sender_username
+                   LEFT JOIN conversation_members sender_cm ON sender_cm.conversation_id = c.id AND sender_cm.user_id = sender_u.id
+                   WHERE c.id = messages.conversation_id
+                     AND c.is_group = 1
+                     AND s.token_hash = ?
+                     AND s.expires_at > ?
+                     AND (
+                       actor_cm.role = 'owner'
+                       OR (actor_cm.role = 'admin' AND COALESCE(sender_cm.role, 'member') = 'member')
+                     )
+                 )
                )`,
-          ).bind(nowIso, nowIso, messageId, tokenHash, nowIso),
+          ).bind(nowIso, nowIso, messageId, tokenHash, nowIso, tokenHash, nowIso),
         ]);
 
         const sessionRow = authRes.results[0] as { expires_at: string } | undefined;

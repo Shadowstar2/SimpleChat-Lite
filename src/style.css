@@ -81,3 +81,32 @@
 .mention{background:#8b7cff29;color:#d6d0ff;border-radius:4px;padding:1px 4px;font-weight:600}
 .mention.self{background:#f59e0b2e;color:#fde68a}
 .message.mentioned{background:#f59e0b12;border-left:2px solid #f59e0b99;padding-left:8px;margin-left:-10px}
+.profile-shortcut-btn{display:flex;align-items:center;gap:8px;width:calc(100% - 20px);margin:4px 10px 8px;padding:8px 11px;border-radius:9px;border:1px solid #ffffff12;background:#252630;color:#eeeff5;font-size:12.5px;font-weight:600;text-align:left}
+.profile-shortcut-btn:hover{border-color:#8b7cff66;background:#2b2c38}
+.profile-shortcut-meta{margin-left:auto;font-size:11px;font-weight:500;color:#9ea2b3}
+.topbar-btn{display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border-radius:8px;border:1px solid #ffffff14;background:#252630;color:#e8e9ef;font-size:12px;font-weight:600;margin-left:6px;white-space:nowrap}
+.topbar-btn:hover{background:#2d2f3c;border-color:#ffffff24}
+.topbar-btn.danger{color:#fca5a5;border-color:#ef444438;background:#ef444414}
+.topbar-btn.danger:hover{background:#ef444426;border-color:#ef444466}
+.dialog-tabs{display:flex;gap:6px;border-bottom:1px solid #ffffff0f;padding-bottom:10px}
+.dialog-tab{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:8px;border:1px solid transparent;background:transparent;color:#9ea2b3;font-size:12.5px;font-weight:600}
+.dialog-tab:hover{color:#eeeff5;background:#ffffff08}
+.dialog-tab.active{background:#8b7cff26;color:#eeeff5;border-color:#8b7cff50}
+.inline-add-form{display:flex;gap:8px;align-items:center}
+.inline-add-form input{flex:1;min-width:0;padding:9px 11px;border-radius:8px;border:1px solid #ffffff12;background:#17181f;color:#f0f0f5;font-size:13px;outline:0}
+.inline-add-form input:focus{border-color:#8b7cff70}
+.inline-add-form button{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;padding:9px 13px}
+.member-list{display:flex;flex-direction:column;gap:8px;max-height:260px;overflow:auto}
+.member-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:9px;background:#17181f;border:1px solid #ffffff0a}
+.member-meta{min-width:0;flex:1;display:flex;flex-direction:column}
+.member-meta strong{font-size:13px;color:#eeeff5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.member-meta span{font-size:11px;color:#777a8b}
+.member-row-actions{display:flex;align-items:center;gap:6px;flex:none}
+.compact-btn{display:inline-flex;align-items:center;gap:5px;padding:5px 9px;font-size:11.5px}
+.compact-btn.danger:hover:not(:disabled){color:#f87171;border-color:#ef444440}
+.role-badge{display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:999px;font-size:10.5px;font-weight:700;text-transform:capitalize}
+.role-owner{background:#f59e0b24;color:#fcd34d}
+.role-admin{background:#8b7cff29;color:#c9c5ff}
+.role-member{background:#ffffff0d;color:#9ea2b3}
+.friend-quick-add{display:flex;flex-direction:column;gap:6px;font-size:11.5px;color:#9ea2b3}
+.friend-quick-chips{display:flex;flex-wrap:wrap;gap:6px}
