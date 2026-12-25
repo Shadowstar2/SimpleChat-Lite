@@ -2,6 +2,13 @@ import { ChevronDown, LogOut, Plus, Search, Settings, Shield, User as UserIcon }
 import { Conversation, User, UserStatus } from '../lib/api';
 import Brand from './Brand';
 import ChannelList from './ChannelList';
+import CustomSelect, { SelectOption } from './CustomSelect';
+
+const STATUS_OPTIONS: SelectOption<UserStatus>[] = [
+  { value: 'online', label: 'Online', dotClass: 'status-online', textClass: 'status-text-online' },
+  { value: 'dnd', label: 'Do Not Disturb', dotClass: 'status-dnd', textClass: 'status-text-dnd' },
+  { value: 'invisible', label: 'Offline / Invisible', dotClass: 'status-invisible', textClass: 'status-text-invisible' },
+];
 
 type SidebarProps = {
   groups: Conversation[];
@@ -135,18 +142,14 @@ export default function Sidebar({
         </section>
       </div>
       <div className="user-status-bar">
-        <span className={`status-indicator status-${user.status || 'online'}`} />
         <span className="user-status-label">Status</span>
-        <select
-          className={`status-select status-${user.status || 'online'}`}
+        <CustomSelect
           value={user.status || 'online'}
-          onChange={event => onChangeStatus(event.target.value as UserStatus)}
-          aria-label="Your status"
-        >
-          <option value="online">Online</option>
-          <option value="dnd">Do Not Disturb</option>
-          <option value="invisible">Offline / Invisible</option>
-        </select>
+          options={STATUS_OPTIONS}
+          onChange={onChangeStatus}
+          ariaLabel="Your status"
+          placement="up"
+        />
       </div>
       <div className="user-panel">
         <div className="user-avatar-wrap">

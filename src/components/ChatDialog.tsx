@@ -1,6 +1,13 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Camera, Check, Crown, Hash, LogIn, LogOut, MessageCircle, Shield, Trash2, UserMinus, UserPlus, Users, X } from 'lucide-react';
 import { AdminOverview, Conversation, Friend, MemberRole } from '../lib/api';
+import CustomSelect, { SelectOption } from './CustomSelect';
+
+const ROLE_OPTIONS: SelectOption<MemberRole>[] = [
+  { value: 'owner', label: 'Owner', icon: <Crown size={12} /> },
+  { value: 'admin', label: 'Admin', icon: <Shield size={12} /> },
+  { value: 'member', label: 'Member' },
+];
 
 type Modal = 'group' | 'dm' | 'settings' | 'group-settings' | 'admin' | null;
 
@@ -653,17 +660,14 @@ export default function ChatDialog({
                     )}
                     <div className="member-row-actions">
                       {isSuperAdmin && !isSelf && !isMemberSudo ? (
-                        <select
-                          className="role-select"
+                        <CustomSelect
                           value={role}
+                          options={ROLE_OPTIONS}
                           disabled={busy}
-                          onChange={event => onUpdateMemberRole(member.user_id, event.target.value as MemberRole)}
-                          aria-label={`Role for ${member.username}`}
-                        >
-                          <option value="owner">Owner</option>
-                          <option value="admin">Admin</option>
-                          <option value="member">Member</option>
-                        </select>
+                          onChange={nextRole => onUpdateMemberRole(member.user_id, nextRole)}
+                          ariaLabel={`Role for ${member.username}`}
+                          placement="down"
+                        />
                       ) : isGroupOwner && !isSelf && role !== 'owner' && !isMemberSudo ? (
                         <button
                           type="button"

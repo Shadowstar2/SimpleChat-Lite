@@ -152,3 +152,20 @@
 .message-avatar-spacer{width:34px;flex:none}
 .date-divider{display:flex;align-items:center;gap:12px;margin:18px 0 12px;color:#777a8b;font-size:11px;font-weight:700;letter-spacing:.2px}
 .date-divider::before,.date-divider::after{content:"";flex:1;height:1px;background:#ffffff0f}
+.user-status-bar{justify-content:space-between}
+.custom-select{position:relative;display:inline-flex}
+.custom-select-trigger{display:inline-flex;align-items:center;gap:7px;padding:5px 9px;border-radius:8px;border:1px solid #ffffff14;background:#252630;color:#eeeff5;font-size:12px;font-weight:600;transition:border-color .15s ease,background-color .15s ease}
+.custom-select-trigger:hover:not(:disabled),.custom-select-trigger.open{background:#2b2d3a;border-color:#8b7cff70}
+.custom-select-chevron{color:#9ea2b3;transition:transform .15s ease;flex:none}
+.custom-select-trigger.open .custom-select-chevron{transform:rotate(180deg)}
+.custom-select-dot{width:8px;height:8px;border-radius:999px;flex:none}
+.custom-select-dot.status-online{background:#34d399}
+.custom-select-dot.status-dnd{background:#f87171}
+.custom-select-dot.status-invisible{background:#777a8b}
+.status-text-online{color:#6ee7b7}
+.status-text-dnd{color:#fca5a5}
+.status-text-invisible{color:#9ea2b3}
+.custom-select-menu{position:fixed;z-index:60;background:#1e1f28;border:1px solid #ffffff14;border-radius:10px;padding:5px;box-shadow:0 12px 30px #00000073;display:flex;flex-direction:column;gap:2px}
+.custom-select-option{border:0;background:transparent;color:#e8e9ef;display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:7px;font-size:12.5px;font-weight:600;text-align:left;width:100%}
+.custom-select-option:hover,.custom-select-option.selected{background:#8b7cff26}
+.custom-select-check{margin-left:auto;color:#c9c5ff}
