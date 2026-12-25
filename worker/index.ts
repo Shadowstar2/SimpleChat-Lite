@@ -866,7 +866,7 @@ export default {
         const conv = await env.DB.prepare('SELECT id, is_group FROM conversations WHERE id = ?')
           .bind(conversationId)
           .first<{ id: string; is_group: number }>();
-        if (!conv || !conv.is_group) {
+        if (!conv || (!conv.is_group && !user.is_superadmin)) {
           return json({ error: 'Group conversation not found.' }, 404);
         }
 
@@ -887,7 +887,7 @@ export default {
 
         if (!nextCandidate) {
           await env.DB.prepare('DELETE FROM conversations WHERE id = ?').bind(conversationId).run();
-        } else if (selfMembership?.role === 'owner') {
+        } else if (conv.is_group && selfMembership?.role === 'owner') {
           await env.DB.prepare(`UPDATE conversation_members SET role = 'owner' WHERE conversation_id = ? AND user_id = ?`)
             .bind(conversationId, nextCandidate.user_id)
             .run();

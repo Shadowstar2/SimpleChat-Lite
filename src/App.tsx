@@ -619,7 +619,7 @@ function App() {
   }
 
   async function handleLeaveGroup() {
-    if (!active || !active.is_group) return;
+    if (!active || (!active.is_group && !user?.is_superadmin)) return;
     setChatError('');
     try {
       await leaveGroup(active.id);
@@ -627,7 +627,7 @@ function App() {
       setConversations(list);
       selectConversation(list[0] || null, true);
     } catch (error) {
-      setChatError(error instanceof Error ? error.message : 'Failed to leave group.');
+      setChatError(error instanceof Error ? error.message : 'Failed to leave conversation.');
     }
   }
 
@@ -829,6 +829,36 @@ function App() {
       setModal(null);
     } catch (error) {
       setModalError(error instanceof Error ? error.message : 'Failed to join conversation.');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleAdminLeaveConversation(conversationId: string) {
+    if (!user?.is_superadmin || modalBusy) return;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      await leaveGroup(conversationId);
+      const list = await fetchConversations();
+      setConversations(list);
+      if (active?.id === conversationId && !list.some(c => c.id === conversationId)) {
+        selectConversation(list[0] || null, true);
+      }
+      setAdminOverview(prev =>
+        prev
+          ? {
+              ...prev,
+              conversations: prev.conversations.map(c =>
+                c.id === conversationId
+                  ? { ...c, is_member: false, member_count: Math.max(0, c.member_count - 1) }
+                  : c,
+              ),
+            }
+          : prev,
+      );
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to leave conversation.');
     } finally {
       setModalBusy(false);
     }
@@ -1152,6 +1182,7 @@ function App() {
           onUpdateMemberRole={handleUpdateMemberRole}
           onRemoveGroupMember={handleRemoveGroupMember}
           onAdminJoinConversation={handleAdminJoinConversation}
+          onAdminLeaveConversation={handleAdminLeaveConversation}
           onAdminDeleteConversation={handleAdminDeleteConversation}
           onAdminDeleteUser={handleAdminDeleteUser}
           onCreateConversation={handleCreateConversation}

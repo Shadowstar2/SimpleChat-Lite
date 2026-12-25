@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { Camera, Check, Crown, Hash, LogIn, MessageCircle, Shield, Trash2, UserMinus, UserPlus, Users, X } from 'lucide-react';
+import { Camera, Check, Crown, Hash, LogIn, LogOut, MessageCircle, Shield, Trash2, UserMinus, UserPlus, Users, X } from 'lucide-react';
 import { AdminOverview, Conversation, Friend, MemberRole } from '../lib/api';
 
 type Modal = 'group' | 'dm' | 'settings' | 'group-settings' | 'admin' | null;
@@ -36,6 +36,7 @@ type ChatDialogProps = {
   onUpdateMemberRole: (userId: string, role: MemberRole) => void;
   onRemoveGroupMember: (userId: string) => void;
   onAdminJoinConversation: (conversationId: string) => void;
+  onAdminLeaveConversation: (conversationId: string) => void;
   onAdminDeleteConversation: (conversationId: string) => void;
   onAdminDeleteUser: (userId: string) => void;
   onCreateConversation: (event: FormEvent) => void;
@@ -73,6 +74,7 @@ export default function ChatDialog({
   onUpdateMemberRole,
   onRemoveGroupMember,
   onAdminJoinConversation,
+  onAdminLeaveConversation,
   onAdminDeleteConversation,
   onAdminDeleteUser,
   onCreateConversation,
@@ -461,6 +463,17 @@ export default function ChatDialog({
                       >
                         <LogIn size={13} /> {conv.is_member ? 'Open' : 'Join & Open'}
                       </button>
+                      {conv.is_member && (
+                        <button
+                          type="button"
+                          className="secondary compact-btn danger"
+                          disabled={busy}
+                          onClick={() => onAdminLeaveConversation(conv.id)}
+                          title="Leave conversation"
+                        >
+                          <LogOut size={13} /> Leave
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="secondary compact-btn danger"

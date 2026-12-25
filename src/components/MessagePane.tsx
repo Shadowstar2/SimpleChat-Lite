@@ -486,10 +486,10 @@ export default function MessagePane({
           )}
         </div>
         <div className="top-actions">
-          {active?.is_group && (
+          {(active?.is_group || (active && isSuperAdmin)) && (
             <button type="button" className="topbar-btn danger" onClick={onLeaveGroup}>
               <LogOut size={14} />
-              <span>Leave group</span>
+              <span>{active.is_group ? 'Leave group' : 'Leave DM'}</span>
             </button>
           )}
         </div>
