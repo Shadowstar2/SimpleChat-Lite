@@ -1,6 +1,24 @@
-import { FormEvent, ReactNode, RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, Fragment, ReactNode, RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AtSign, Check, CornerUpLeft, Hash, LogOut, Menu, MessageCircle, Pencil, Plus, Reply, Send, Settings, Trash2, Users, X } from 'lucide-react';
 import { ChatMessage, Conversation } from '../lib/api';
+
+function getLocalDateKey(iso: string): string {
+  const date = new Date(iso);
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+}
+
+function formatDateDivider(iso: string): string {
+  const date = new Date(iso);
+  const now = new Date();
+  const todayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const yesterdayKey = `${yesterday.getFullYear()}-${yesterday.getMonth()}-${yesterday.getDate()}`;
+  const key = getLocalDateKey(iso);
+  if (key === todayKey) return 'Today';
+  if (key === yesterdayKey) return 'Yesterday';
+  return date.toLocaleDateString([], { month: 'long', day: 'numeric', year: 'numeric' });
+}
 
 const MENTION_SPLIT_REGEX = /(@(?:everyone|[a-z0-9_]{3,20}))/gi;
 
@@ -531,7 +549,8 @@ export default function MessagePane({
             )}
             {messages.map((message, index) => {
               const prevMessage = index > 0 ? messages[index - 1] : null;
-              const isFirstInGroup = !prevMessage || prevMessage.sender_username !== message.sender_username;
+              const isNewDay = !prevMessage || getLocalDateKey(prevMessage.created_at) !== getLocalDateKey(message.created_at);
+              const isFirstInGroup = isNewDay || prevMessage.sender_username !== message.sender_username;
               const mine = message.sender_username === currentUsername;
               const senderRole = memberRoleByUsername.get(message.sender_username) || 'member';
               const canDelete =
@@ -546,11 +565,16 @@ export default function MessagePane({
               const isConfirmingDelete = confirmDeleteId === message.id;
               const mentioned = !mine && isUserMentioned(message.body, currentUsername);
               return (
-                <article
-                  id={`msg-${message.id}`}
-                  className={`message ${mine ? 'mine' : ''} ${!isFirstInGroup ? 'grouped' : ''} ${highlightedId === message.id ? 'highlighted' : ''} ${mentioned ? 'mentioned' : ''}`}
-                  key={message.id}
-                >
+                <Fragment key={message.id}>
+                  {isNewDay && (
+                    <div className="date-divider" role="separator">
+                      <span>{formatDateDivider(message.created_at)}</span>
+                    </div>
+                  )}
+                  <article
+                    id={`msg-${message.id}`}
+                    className={`message ${mine ? 'mine' : ''} ${!isFirstInGroup ? 'grouped' : ''} ${highlightedId === message.id ? 'highlighted' : ''} ${mentioned ? 'mentioned' : ''}`}
+                  >
                   {isFirstInGroup ? (
                     <button
                       type="button"
@@ -730,6 +754,7 @@ export default function MessagePane({
                     )}
                   </div>
                 </article>
+                </Fragment>
               );
             })}
           </div>
