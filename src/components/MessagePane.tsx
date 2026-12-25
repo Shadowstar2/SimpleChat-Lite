@@ -1,6 +1,55 @@
-import { FormEvent, RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Check, CornerUpLeft, Hash, LogOut, Menu, MessageCircle, Pencil, Plus, Reply, Send, Trash2, Users, X } from 'lucide-react';
+import { FormEvent, ReactNode, RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AtSign, Check, CornerUpLeft, Hash, LogOut, Menu, MessageCircle, Pencil, Plus, Reply, Send, Trash2, Users, X } from 'lucide-react';
 import { ChatMessage, Conversation } from '../lib/api';
+
+const MENTION_SPLIT_REGEX = /(@(?:everyone|[a-z0-9_]{3,20}))/gi;
+
+function findMentionQuery(text: string, cursor: number): { start: number; end: number; query: string } | null {
+  const before = text.slice(0, cursor);
+  const match = before.match(/(^|\s)@([a-z0-9_]*)$/i);
+  if (!match) return null;
+  const start = before.length - match[2].length - 1;
+  return { start, end: cursor, query: match[2].toLowerCase() };
+}
+
+function isUserMentioned(body: string, currentUsername: string): boolean {
+  const parts = body.split(MENTION_SPLIT_REGEX);
+  const selfLower = currentUsername.toLowerCase();
+  for (let i = 1; i < parts.length; i += 2) {
+    const handle = parts[i].slice(1).toLowerCase();
+    if (handle === 'everyone' || handle === selfLower) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function renderMessageBody(body: string, currentUsername: string): ReactNode {
+  const parts = body.split(MENTION_SPLIT_REGEX);
+  if (parts.length === 1) return body;
+  const selfLower = currentUsername.toLowerCase();
+  return parts.map((part, index) => {
+    if (index % 2 === 1) {
+      const handle = part.slice(1).toLowerCase();
+      const isSelfOrEveryone = handle === 'everyone' || handle === selfLower;
+      return (
+        <span key={index} className={`mention ${isSelfOrEveryone ? 'self' : ''}`}>
+          {part}
+        </span>
+      );
+    }
+    return part;
+  });
+}
+
+type MentionOption = {
+  id: string;
+  handle: string;
+  label: string;
+  subtitle: string;
+  avatarUrl: string | null;
+  isEveryone: boolean;
+};
 
 type MessageInputProps = {
   active: Conversation;
@@ -27,8 +76,104 @@ export function MessageInput({
   onSubmit,
   onNewChat,
 }: MessageInputProps) {
+  const [cursorPos, setCursorPos] = useState(0);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [dismissedAtStart, setDismissedAtStart] = useState<number | null>(null);
+
+  const mention = useMemo(() => findMentionQuery(draft, cursorPos), [draft, cursorPos]);
+
+  const mentionOptions = useMemo<MentionOption[]>(() => {
+    if (!mention || dismissedAtStart === mention.start) return [];
+    const q = mention.query;
+    const all: MentionOption[] = [
+      {
+        id: 'everyone',
+        handle: 'everyone',
+        label: '@everyone',
+        subtitle: 'Notify everyone in this conversation',
+        avatarUrl: null,
+        isEveryone: true,
+      },
+      ...active.members.map(member => ({
+        id: member.user_id,
+        handle: member.username,
+        label: member.display_name || member.username,
+        subtitle: `@${member.username}`,
+        avatarUrl: member.avatar_url ?? null,
+        isEveryone: false,
+      })),
+    ];
+    return all
+      .filter(opt => !q || opt.handle.toLowerCase().includes(q) || opt.label.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [mention, dismissedAtStart, active.members]);
+
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [mention?.start, mention?.query]);
+
+  useEffect(() => {
+    if (!mention) {
+      setDismissedAtStart(null);
+    }
+  }, [mention]);
+
+  const showMentions = mention !== null && mentionOptions.length > 0 && dismissedAtStart !== mention.start;
+
+  const insertMention = (handle: string) => {
+    if (!mention) return;
+    const inserted = `@${handle} `;
+    const nextDraft = `${draft.slice(0, mention.start)}${inserted}${draft.slice(mention.end)}`;
+    const nextCursor = mention.start + inserted.length;
+    setDraft(nextDraft);
+    setCursorPos(nextCursor);
+    setDismissedAtStart(null);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
+
+  const syncCursor = () => {
+    const pos = inputRef.current?.selectionStart;
+    if (typeof pos === 'number') setCursorPos(pos);
+  };
+
   return (
     <div className="composer-wrap">
+      {showMentions && (
+        <div className="mention-popover" role="listbox" aria-label="Mention suggestions">
+          {mentionOptions.map((option, index) => (
+            <button
+              key={option.id}
+              type="button"
+              role="option"
+              aria-selected={index === mentionIndex}
+              className={`mention-option ${index === mentionIndex ? 'selected' : ''}`}
+              onMouseDown={event => {
+                event.preventDefault();
+                insertMention(option.handle);
+              }}
+              onMouseEnter={() => setMentionIndex(index)}
+            >
+              {option.isEveryone ? (
+                <span className="avatar tiny mention-everyone-icon">
+                  <AtSign size={13} />
+                </span>
+              ) : (
+                <span className="avatar tiny">
+                  {option.avatarUrl ? <img src={option.avatarUrl} alt="" /> : option.label.slice(0, 1).toUpperCase()}
+                </span>
+              )}
+              <span className="mention-option-label">{option.label}</span>
+              <span className="mention-option-sub">{option.subtitle}</span>
+            </button>
+          ))}
+        </div>
+      )}
       {replyingTo && (
         <div className="reply-banner">
           <CornerUpLeft size={13} />
@@ -49,8 +194,37 @@ export function MessageInput({
         <input
           ref={inputRef}
           value={draft}
-          onChange={event => setDraft(event.target.value)}
+          onChange={event => {
+            setDraft(event.target.value);
+            setCursorPos(event.target.selectionStart ?? event.target.value.length);
+            setDismissedAtStart(null);
+          }}
+          onClick={syncCursor}
+          onKeyUp={syncCursor}
           onKeyDown={event => {
+            if (showMentions) {
+              if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                setMentionIndex(prev => (prev + 1) % mentionOptions.length);
+                return;
+              }
+              if (event.key === 'ArrowUp') {
+                event.preventDefault();
+                setMentionIndex(prev => (prev - 1 + mentionOptions.length) % mentionOptions.length);
+                return;
+              }
+              if (event.key === 'Enter' || event.key === 'Tab') {
+                event.preventDefault();
+                const chosen = mentionOptions[mentionIndex] ?? mentionOptions[0];
+                if (chosen) insertMention(chosen.handle);
+                return;
+              }
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                if (mention) setDismissedAtStart(mention.start);
+                return;
+              }
+            }
             if (event.key === 'ArrowUp' && !draft && onEditLastMessage) {
               event.preventDefault();
               onEditLastMessage();
@@ -61,7 +235,7 @@ export function MessageInput({
               onCancelReply();
             }
           }}
-          placeholder={`Message ${active.is_group ? '#' + active.name : title}`}
+          placeholder={`Message ${active.is_group ? '#' + active.name : title} · type @ to mention`}
           aria-label="Message"
           maxLength={2000}
         />
@@ -324,10 +498,11 @@ export default function MessagePane({
               const senderName = message.sender_display_name || message.sender_username;
               const isEditing = editingId === message.id;
               const isConfirmingDelete = confirmDeleteId === message.id;
+              const mentioned = !mine && isUserMentioned(message.body, currentUsername);
               return (
                 <article
                   id={`msg-${message.id}`}
-                  className={`message ${mine ? 'mine' : ''} ${highlightedId === message.id ? 'highlighted' : ''}`}
+                  className={`message ${mine ? 'mine' : ''} ${highlightedId === message.id ? 'highlighted' : ''} ${mentioned ? 'mentioned' : ''}`}
                   key={message.id}
                 >
                   <div className="avatar message-avatar">
@@ -488,7 +663,7 @@ export default function MessagePane({
                         </div>
                       </form>
                     ) : (
-                      <p>{message.body}</p>
+                      <p>{renderMessageBody(message.body, currentUsername)}</p>
                     )}
                   </div>
                 </article>
