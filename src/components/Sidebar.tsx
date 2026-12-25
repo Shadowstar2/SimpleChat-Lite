@@ -1,4 +1,4 @@
-import { ChevronDown, LogOut, Plus, Search, Settings, User as UserIcon } from 'lucide-react';
+import { ChevronDown, LogOut, Plus, Search, Settings, Shield, User as UserIcon } from 'lucide-react';
 import { Conversation, User, UserStatus } from '../lib/api';
 import Brand from './Brand';
 import ChannelList from './ChannelList';
@@ -16,7 +16,7 @@ type SidebarProps = {
   setMobileOpen: (value: boolean) => void;
   onSelect: (conversation: Conversation) => void;
   onHome: () => void;
-  onOpenModal: (modal: 'group' | 'dm' | 'settings') => void;
+  onOpenModal: (modal: 'group' | 'dm' | 'settings' | 'admin') => void;
   onChangeStatus: (status: UserStatus) => void;
   onLogout: () => void;
   clearError: () => void;
@@ -40,7 +40,7 @@ export default function Sidebar({
   onLogout,
   clearError,
 }: SidebarProps) {
-  const open = (modal: 'group' | 'dm' | 'settings') => {
+  const open = (modal: 'group' | 'dm' | 'settings' | 'admin') => {
     clearError();
     onOpenModal(modal);
   };
@@ -74,6 +74,20 @@ export default function Sidebar({
             <span className="profile-shortcut-meta">{friendCount} {friendCount === 1 ? 'friend' : 'friends'}</span>
           )}
         </button>
+        {user.is_superadmin && (
+          <button
+            type="button"
+            className="profile-shortcut-btn"
+            onClick={() => {
+              open('admin');
+              setMobileOpen(false);
+            }}
+          >
+            <Shield size={15} />
+            <span>Developer Admin</span>
+            <span className="profile-shortcut-meta">All access</span>
+          </button>
+        )}
         <nav className="sidebar-legal-links" aria-label="Site information">
           <a href="/terms"><span>Terms of Service</span><span aria-hidden="true">↗</span></a>
           <a href="/changelog"><span>Changelog</span><span aria-hidden="true">↗</span></a>

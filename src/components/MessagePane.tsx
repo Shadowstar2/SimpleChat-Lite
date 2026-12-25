@@ -254,6 +254,7 @@ type MessagePaneProps = {
   messages: ChatMessage[];
   currentUserId: string;
   currentUsername: string;
+  isSuperAdmin: boolean;
   mobileOpen: boolean;
   setMobileOpen: (open: boolean) => void;
   draft: string;
@@ -278,6 +279,7 @@ export default function MessagePane({
   messages,
   currentUserId,
   currentUsername,
+  isSuperAdmin,
   mobileOpen,
   setMobileOpen,
   draft,
@@ -521,6 +523,7 @@ export default function MessagePane({
               const senderRole = memberRoleByUsername.get(message.sender_username) || 'member';
               const canDelete =
                 mine ||
+                isSuperAdmin ||
                 Boolean(
                   active.is_group &&
                     (currentUserRole === 'owner' || (currentUserRole === 'admin' && senderRole === 'member')),

@@ -5,6 +5,7 @@ import MessagePane from './components/MessagePane';
 import ChatDialog from './components/ChatDialog';
 import OnboardingModal from './components/OnboardingModal';
 import {
+  AdminOverview,
   ChatMessage,
   Conversation,
   Friend,
@@ -12,11 +13,15 @@ import {
   UserStatus,
   acceptFriendRequest,
   addGroupMember,
+  adminDeleteConversation,
+  adminDeleteUser,
+  adminJoinConversation,
   cancelOrDeclineFriendRequest,
   createDm,
   createGroup,
   deleteMessage,
   editMessage,
+  fetchAdminOverview,
   fetchConversations,
   fetchFriends,
   fetchMessages,
@@ -37,7 +42,7 @@ import {
 } from './lib/api';
 
 type AuthMode = 'login' | 'signup';
-type Modal = 'group' | 'dm' | 'settings' | 'group-settings' | null;
+type Modal = 'group' | 'dm' | 'settings' | 'group-settings' | 'admin' | null;
 
 const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
 
@@ -70,6 +75,7 @@ function App() {
   const [friends, setFriends] = useState<Friend[]>([]);
   const [incomingRequests, setIncomingRequests] = useState<Friend[]>([]);
   const [sentRequests, setSentRequests] = useState<Friend[]>([]);
+  const [adminOverview, setAdminOverview] = useState<AdminOverview | null>(null);
   const [active, setActive] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatError, setChatError] = useState('');
@@ -795,6 +801,72 @@ function App() {
     }
   }
 
+  async function loadAdminOverview() {
+    if (!user?.is_superadmin) return;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      const overview = await fetchAdminOverview();
+      setAdminOverview(overview);
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to load admin overview.');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleAdminJoinConversation(conversationId: string) {
+    if (!user?.is_superadmin || modalBusy) return;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      const joined = await adminJoinConversation(conversationId);
+      const list = await fetchConversations();
+      setConversations(list);
+      const selected = list.find(c => c.id === joined.id) || joined;
+      selectConversation(selected);
+      setModal(null);
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to join conversation.');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleAdminDeleteConversation(conversationId: string) {
+    if (!user?.is_superadmin || modalBusy) return;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      await adminDeleteConversation(conversationId);
+      setConversations(prev => prev.filter(c => c.id !== conversationId));
+      if (active?.id === conversationId) {
+        selectConversation(null, true);
+      }
+      setAdminOverview(prev =>
+        prev ? { ...prev, conversations: prev.conversations.filter(c => c.id !== conversationId) } : prev,
+      );
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to delete conversation.');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleAdminDeleteUser(userId: string) {
+    if (!user?.is_superadmin || modalBusy) return;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      await adminDeleteUser(userId);
+      setAdminOverview(prev => (prev ? { ...prev, users: prev.users.filter(u => u.id !== userId) } : prev));
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to delete user.');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
   async function handleSaveSettings(event: FormEvent) {
     event.preventDefault();
     if (!user || modalBusy) return;
@@ -979,6 +1051,9 @@ function App() {
       setDisplayName(user.display_name);
       setPassword('');
     }
+    if (nextModal === 'admin') {
+      void loadAdminOverview();
+    }
     setModal(nextModal);
   };
 
@@ -1025,6 +1100,7 @@ function App() {
         messages={messages}
         currentUserId={user.id}
         currentUsername={user.username}
+        isSuperAdmin={Boolean(user.is_superadmin)}
         mobileOpen={mobileOpen}
         setMobileOpen={setMobileOpen}
         draft={draft}
@@ -1048,7 +1124,9 @@ function App() {
           setModal={setModal}
           avatarUrl={user.avatar_url ?? null}
           currentUserId={user.id}
+          isSuperAdmin={Boolean(user.is_superadmin)}
           activeGroup={active?.is_group ? active : null}
+          adminOverview={adminOverview}
           friends={friends}
           incomingRequests={incomingRequests}
           sentRequests={sentRequests}
@@ -1072,6 +1150,9 @@ function App() {
           onAddGroupMember={handleAddGroupMember}
           onUpdateMemberRole={handleUpdateMemberRole}
           onRemoveGroupMember={handleRemoveGroupMember}
+          onAdminJoinConversation={handleAdminJoinConversation}
+          onAdminDeleteConversation={handleAdminDeleteConversation}
+          onAdminDeleteUser={handleAdminDeleteUser}
           onCreateConversation={handleCreateConversation}
         />
       )}

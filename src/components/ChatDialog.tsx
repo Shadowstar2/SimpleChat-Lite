@@ -1,15 +1,17 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { Camera, Check, Crown, MessageCircle, Shield, Trash2, UserMinus, UserPlus, Users, X } from 'lucide-react';
-import { Conversation, Friend } from '../lib/api';
+import { Camera, Check, Crown, Hash, LogIn, MessageCircle, Shield, Trash2, UserMinus, UserPlus, Users, X } from 'lucide-react';
+import { AdminOverview, Conversation, Friend } from '../lib/api';
 
-type Modal = 'group' | 'dm' | 'settings' | 'group-settings' | null;
+type Modal = 'group' | 'dm' | 'settings' | 'group-settings' | 'admin' | null;
 
 type ChatDialogProps = {
   modal: Exclude<Modal, null>;
   setModal: (modal: Modal) => void;
   avatarUrl: string | null;
   currentUserId: string;
+  isSuperAdmin: boolean;
   activeGroup: Conversation | null;
+  adminOverview: AdminOverview | null;
   friends: Friend[];
   incomingRequests: Friend[];
   sentRequests: Friend[];
@@ -33,6 +35,9 @@ type ChatDialogProps = {
   onAddGroupMember: (username: string) => Promise<boolean>;
   onUpdateMemberRole: (userId: string, role: 'admin' | 'member') => void;
   onRemoveGroupMember: (userId: string) => void;
+  onAdminJoinConversation: (conversationId: string) => void;
+  onAdminDeleteConversation: (conversationId: string) => void;
+  onAdminDeleteUser: (userId: string) => void;
   onCreateConversation: (event: FormEvent) => void;
 };
 
@@ -41,7 +46,9 @@ export default function ChatDialog({
   setModal,
   avatarUrl,
   currentUserId,
+  isSuperAdmin,
   activeGroup,
+  adminOverview,
   friends,
   incomingRequests,
   sentRequests,
@@ -65,16 +72,21 @@ export default function ChatDialog({
   onAddGroupMember,
   onUpdateMemberRole,
   onRemoveGroupMember,
+  onAdminJoinConversation,
+  onAdminDeleteConversation,
+  onAdminDeleteUser,
   onCreateConversation,
 }: ChatDialogProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [profileTab, setProfileTab] = useState<'profile' | 'friends'>('profile');
+  const [adminTab, setAdminTab] = useState<'groups' | 'users'>('groups');
   const [friendUsername, setFriendUsername] = useState('');
   const [groupNameDraft, setGroupNameDraft] = useState(activeGroup?.name || '');
   const [memberUsernameDraft, setMemberUsernameDraft] = useState('');
 
   useEffect(() => {
     setProfileTab('profile');
+    setAdminTab('groups');
     setFriendUsername('');
     setMemberUsernameDraft('');
   }, [modal]);
@@ -84,8 +96,8 @@ export default function ChatDialog({
   }, [activeGroup?.id, activeGroup?.name]);
 
   const selfGroupRole = activeGroup?.members.find(m => m.user_id === currentUserId)?.role || 'member';
-  const canManageGroup = selfGroupRole === 'owner' || selfGroupRole === 'admin';
-  const isGroupOwner = selfGroupRole === 'owner';
+  const canManageGroup = isSuperAdmin || selfGroupRole === 'owner' || selfGroupRole === 'admin';
+  const isGroupOwner = isSuperAdmin || selfGroupRole === 'owner';
 
   const groupMemberIds = new Set(activeGroup?.members.map(m => m.user_id) ?? []);
   const inviteableFriends = friends.filter(f => !groupMemberIds.has(f.user_id));
@@ -105,16 +117,20 @@ export default function ChatDialog({
                   ? 'Start a direct message'
                   : modal === 'group-settings'
                     ? `#${activeGroup?.name || 'Group'} settings`
-                    : 'Your profile'}
+                    : modal === 'admin'
+                      ? 'Developer Admin Console'
+                      : 'Your profile'}
             </h2>
             <p>
               {modal === 'settings'
                 ? 'Manage your profile, avatar, and friends list.'
                 : modal === 'group-settings'
-                  ? `${activeGroup?.members.length || 0} members · Your role: ${selfGroupRole}`
-                  : modal === 'dm'
-                    ? 'Look up a user by their username.'
-                    : 'Start a new place to chat.'}
+                  ? `${activeGroup?.members.length || 0} members · Your role: ${isSuperAdmin ? 'developer admin' : selfGroupRole}`
+                  : modal === 'admin'
+                    ? 'Full access across all groups, conversations, and accounts.'
+                    : modal === 'dm'
+                      ? 'Look up a user by their username.'
+                      : 'Start a new place to chat.'}
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={() => setModal(null)}>
@@ -390,6 +406,108 @@ export default function ChatDialog({
                     </div>
                   </div>
                 </div>
+              </div>
+            )}
+          </div>
+        ) : modal === 'admin' ? (
+          <div className="stack">
+            <div className="dialog-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={adminTab === 'groups'}
+                className={`dialog-tab ${adminTab === 'groups' ? 'active' : ''}`}
+                onClick={() => setAdminTab('groups')}
+              >
+                <Hash size={13} /> Conversations ({adminOverview?.conversations.length ?? 0})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={adminTab === 'users'}
+                className={`dialog-tab ${adminTab === 'users' ? 'active' : ''}`}
+                onClick={() => setAdminTab('users')}
+              >
+                <Users size={13} /> Users ({adminOverview?.users.length ?? 0})
+              </button>
+            </div>
+
+            {modalError && (
+              <div className="notice" role="alert">
+                {modalError}
+              </div>
+            )}
+
+            {!adminOverview ? (
+              <div className="side-empty">Loading…</div>
+            ) : adminTab === 'groups' ? (
+              <div className="member-list">
+                {adminOverview.conversations.map(conv => (
+                  <div key={conv.id} className="member-row">
+                    <div className="avatar tiny">{conv.is_group ? <Hash size={13} /> : <MessageCircle size={13} />}</div>
+                    <div className="member-meta">
+                      <strong>{conv.is_group ? `#${conv.name}` : 'Direct message'}</strong>
+                      <span>
+                        {conv.member_count} {conv.member_count === 1 ? 'member' : 'members'}
+                        {conv.is_member ? ' · joined' : ''}
+                      </span>
+                    </div>
+                    <div className="member-row-actions">
+                      <button
+                        type="button"
+                        className="secondary compact-btn"
+                        disabled={busy}
+                        onClick={() => onAdminJoinConversation(conv.id)}
+                      >
+                        <LogIn size={13} /> {conv.is_member ? 'Open' : 'Join as Owner'}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary compact-btn danger"
+                        disabled={busy}
+                        onClick={() => onAdminDeleteConversation(conv.id)}
+                        title="Delete conversation"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="member-list">
+                {adminOverview.users.map(u => (
+                  <div key={u.id} className="member-row">
+                    <div className="avatar tiny">
+                      {u.avatar_url ? <img src={u.avatar_url} alt="" /> : (u.display_name || u.username).slice(0, 1).toUpperCase()}
+                    </div>
+                    <div className="member-meta">
+                      <strong>
+                        {u.display_name}
+                        {u.id === currentUserId ? ' (you)' : ''}
+                      </strong>
+                      <span>@{u.username}</span>
+                    </div>
+                    {u.is_superadmin && (
+                      <span className="role-badge role-owner">
+                        <Shield size={11} /> dev
+                      </span>
+                    )}
+                    {u.id !== currentUserId && (
+                      <div className="member-row-actions">
+                        <button
+                          type="button"
+                          className="secondary compact-btn danger"
+                          disabled={busy}
+                          onClick={() => onAdminDeleteUser(u.id)}
+                          title="Delete user"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
           </div>

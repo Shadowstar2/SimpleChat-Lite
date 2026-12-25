@@ -7,7 +7,22 @@ export type User = {
   display_name: string;
   avatar_url?: string | null;
   status?: UserStatus;
+  is_superadmin?: boolean;
   created_at: string;
+};
+
+export type AdminConversationSummary = {
+  id: string;
+  is_group: boolean;
+  name: string;
+  member_count: number;
+  is_member: boolean;
+  created_at: string;
+};
+
+export type AdminOverview = {
+  users: User[];
+  conversations: AdminConversationSummary[];
 };
 
 export type MemberRole = 'owner' | 'admin' | 'member';
@@ -288,6 +303,30 @@ export async function cancelOrDeclineFriendRequest(otherId: string): Promise<voi
 
 export async function removeFriend(friendId: string): Promise<void> {
   await requestJson<{ ok: boolean }>(`/api/friends/${encodeURIComponent(friendId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function fetchAdminOverview(): Promise<AdminOverview> {
+  return requestJson<AdminOverview>('/api/admin/overview');
+}
+
+export async function adminJoinConversation(conversationId: string): Promise<Conversation> {
+  const data = await requestJson<{ conversation: Conversation }>(
+    `/api/admin/conversations/${encodeURIComponent(conversationId)}/join`,
+    { method: 'POST' },
+  );
+  return data.conversation;
+}
+
+export async function adminDeleteConversation(conversationId: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/admin/conversations/${encodeURIComponent(conversationId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function adminDeleteUser(userId: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/admin/users/${encodeURIComponent(userId)}`, {
     method: 'DELETE',
   });
 }

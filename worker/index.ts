@@ -33,6 +33,7 @@ export interface Env {
   DB: D1Database;
   AVATARS?: R2Bucket;
   AVATARS_PUBLIC_URL?: string;
+  ADMIN_USERNAMES?: string;
   PASSWORD_PEPPER?: string;
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
@@ -66,6 +67,7 @@ type AuthUser = {
   avatar_url: string | null;
   avatar_key: string;
   status: UserStatus;
+  is_superadmin: boolean;
   created_at: string;
 };
 
@@ -121,6 +123,25 @@ const AVATAR_MIME_EXT: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/gif': 'gif',
 };
+
+const DEFAULT_SUPERADMINS = ['shadowstardev'];
+
+function getSuperAdminUsernames(env: Env): string[] {
+  const list = [...DEFAULT_SUPERADMINS];
+  if (env.ADMIN_USERNAMES) {
+    for (const entry of env.ADMIN_USERNAMES.split(',')) {
+      const normalized = normalizeUsername(entry);
+      if (normalized && !list.includes(normalized)) {
+        list.push(normalized);
+      }
+    }
+  }
+  return list;
+}
+
+function isSuperAdmin(username: string, env: Env): boolean {
+  return getSuperAdminUsernames(env).includes(username.trim().toLowerCase());
+}
 
 function normalizeStatus(value: unknown): UserStatus {
   if (value === 'dnd' || value === 'invisible') return value;
@@ -349,6 +370,7 @@ async function getAuthenticatedUser(request: Request, env: Env): Promise<AuthUse
     avatar_key: avatarKey,
     avatar_url: buildAvatarUrl(avatarKey, env),
     status: normalizeStatus(row.status),
+    is_superadmin: isSuperAdmin(row.username, env),
     created_at: row.created_at,
   };
 }
@@ -443,7 +465,17 @@ export default {
 
         const rawToken = await createSession(env, id);
         return json(
-          { user: { id, username, display_name: username, avatar_url: null, status: 'online', created_at: createdAt } },
+          {
+            user: {
+              id,
+              username,
+              display_name: username,
+              avatar_url: null,
+              status: 'online',
+              is_superadmin: isSuperAdmin(username, env),
+              created_at: createdAt,
+            },
+          },
           201,
           { 'set-cookie': buildSessionCookie(rawToken, request, url) },
         );
@@ -477,6 +509,7 @@ export default {
               display_name: user.display_name || user.username,
               avatar_url: buildAvatarUrl(user.avatar_key, env),
               status: normalizeStatus(user.status),
+              is_superadmin: isSuperAdmin(user.username, env),
               created_at: user.created_at,
             },
           },
@@ -508,6 +541,7 @@ export default {
             display_name: user.display_name,
             avatar_url: user.avatar_url,
             status: user.status,
+            is_superadmin: user.is_superadmin,
             created_at: user.created_at,
           },
         });
@@ -553,6 +587,7 @@ export default {
             display_name: user.display_name,
             avatar_url: buildAvatarUrl(newKey, env),
             status: user.status,
+            is_superadmin: user.is_superadmin,
             created_at: user.created_at,
           },
         });
@@ -578,6 +613,7 @@ export default {
             display_name: user.display_name,
             avatar_url: null,
             status: user.status,
+            is_superadmin: user.is_superadmin,
             created_at: user.created_at,
           },
         });
@@ -656,6 +692,7 @@ export default {
             display_name: nextDisplayName,
             avatar_url: user.avatar_url,
             status: nextStatus,
+            is_superadmin: user.is_superadmin,
             created_at: user.created_at,
           },
         });
@@ -879,14 +916,14 @@ export default {
         const conv = await env.DB.prepare(
           `SELECT conversations.id, conversations.is_group, conversation_members.role
            FROM conversations
-           JOIN conversation_members ON conversation_members.conversation_id = conversations.id
-           WHERE conversations.id = ? AND conversation_members.user_id = ?`,
-        ).bind(conversationId, user.id).first<{ id: string; is_group: number; role: string }>();
+           LEFT JOIN conversation_members ON conversation_members.conversation_id = conversations.id AND conversation_members.user_id = ?
+           WHERE conversations.id = ?`,
+        ).bind(user.id, conversationId).first<{ id: string; is_group: number; role: string | null }>();
 
         if (!conv || !conv.is_group) {
           return json({ error: 'Group conversation not found.' }, 404);
         }
-        if (conv.role !== 'owner' && conv.role !== 'admin') {
+        if (!user.is_superadmin && conv.role !== 'owner' && conv.role !== 'admin') {
           return json({ error: 'Only group owners and admins can rename this group.' }, 403);
         }
 
@@ -912,14 +949,14 @@ export default {
         const conv = await env.DB.prepare(
           `SELECT conversations.id, conversations.is_group, conversation_members.role
            FROM conversations
-           JOIN conversation_members ON conversation_members.conversation_id = conversations.id
-           WHERE conversations.id = ? AND conversation_members.user_id = ?`,
-        ).bind(conversationId, user.id).first<{ id: string; is_group: number; role: string }>();
+           LEFT JOIN conversation_members ON conversation_members.conversation_id = conversations.id AND conversation_members.user_id = ?
+           WHERE conversations.id = ?`,
+        ).bind(user.id, conversationId).first<{ id: string; is_group: number; role: string | null }>();
 
         if (!conv || !conv.is_group) {
           return json({ error: 'Group conversation not found.' }, 404);
         }
-        if (conv.role !== 'owner' && conv.role !== 'admin') {
+        if (!user.is_superadmin && conv.role !== 'owner' && conv.role !== 'admin') {
           return json({ error: 'Only group owners and admins can add members.' }, 403);
         }
 
@@ -963,17 +1000,17 @@ export default {
         const selfMembership = await env.DB.prepare(
           `SELECT conversations.is_group, conversation_members.role
            FROM conversations
-           JOIN conversation_members ON conversation_members.conversation_id = conversations.id
-           WHERE conversations.id = ? AND conversation_members.user_id = ?`,
-        ).bind(conversationId, user.id).first<{ is_group: number; role: string }>();
+           LEFT JOIN conversation_members ON conversation_members.conversation_id = conversations.id AND conversation_members.user_id = ?
+           WHERE conversations.id = ?`,
+        ).bind(user.id, conversationId).first<{ is_group: number; role: string | null }>();
 
         if (!selfMembership || !selfMembership.is_group) {
           return json({ error: 'Group conversation not found.' }, 404);
         }
-        if (selfMembership.role !== 'owner') {
+        if (!user.is_superadmin && selfMembership.role !== 'owner') {
           return json({ error: 'Only the group owner can change member roles.' }, 403);
         }
-        if (targetUserId === user.id) {
+        if (!user.is_superadmin && targetUserId === user.id) {
           return json({ error: 'You cannot change your own owner role.' }, 400);
         }
 
@@ -983,7 +1020,7 @@ export default {
         if (!targetMembership) {
           return json({ error: 'Member not found.' }, 404);
         }
-        if (targetMembership.role === 'owner') {
+        if (!user.is_superadmin && targetMembership.role === 'owner') {
           return json({ error: 'Cannot change another owner role.' }, 403);
         }
 
@@ -1005,14 +1042,14 @@ export default {
         const selfMembership = await env.DB.prepare(
           `SELECT conversations.is_group, conversation_members.role
            FROM conversations
-           JOIN conversation_members ON conversation_members.conversation_id = conversations.id
-           WHERE conversations.id = ? AND conversation_members.user_id = ?`,
-        ).bind(conversationId, user.id).first<{ is_group: number; role: string }>();
+           LEFT JOIN conversation_members ON conversation_members.conversation_id = conversations.id AND conversation_members.user_id = ?
+           WHERE conversations.id = ?`,
+        ).bind(user.id, conversationId).first<{ is_group: number; role: string | null }>();
 
         if (!selfMembership || !selfMembership.is_group) {
           return json({ error: 'Group conversation not found.' }, 404);
         }
-        if (selfMembership.role !== 'owner' && selfMembership.role !== 'admin') {
+        if (!user.is_superadmin && selfMembership.role !== 'owner' && selfMembership.role !== 'admin') {
           return json({ error: 'Only group owners and admins can remove members.' }, 403);
         }
         if (targetUserId === user.id) {
@@ -1025,7 +1062,10 @@ export default {
         if (!targetMembership) {
           return json({ error: 'Member not found.' }, 404);
         }
-        if (targetMembership.role === 'owner' || (selfMembership.role === 'admin' && targetMembership.role === 'admin')) {
+        if (
+          !user.is_superadmin &&
+          (targetMembership.role === 'owner' || (selfMembership.role === 'admin' && targetMembership.role === 'admin'))
+        ) {
           return json({ error: 'You do not have permission to remove this member.' }, 403);
         }
 
@@ -1197,6 +1237,107 @@ export default {
           'DELETE FROM friend_requests WHERE (sender_id = ? AND recipient_id = ?) OR (sender_id = ? AND recipient_id = ?)',
         ).bind(user.id, otherId, otherId, user.id).run();
 
+        return json({ ok: true });
+      }
+
+      if (url.pathname === '/api/admin/overview' && request.method === 'GET') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+        if (!user.is_superadmin) return json({ error: 'Forbidden.' }, 403);
+
+        const [usersRes, convsRes] = await env.DB.batch([
+          env.DB.prepare(
+            `SELECT id, username, display_name, avatar_key, status, created_at
+             FROM users
+             ORDER BY created_at DESC`,
+          ),
+          env.DB.prepare(
+            `SELECT c.id, c.is_group, c.name, c.created_at,
+                    (SELECT count(*) FROM conversation_members cm WHERE cm.conversation_id = c.id) as member_count,
+                    EXISTS(SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = c.id AND cm.user_id = ?) as is_member
+             FROM conversations c
+             ORDER BY c.created_at DESC`,
+          ).bind(user.id),
+        ]);
+
+        return json({
+          users: (usersRes.results as unknown as UserRow[]).map(u => ({
+            id: u.id,
+            username: u.username,
+            display_name: u.display_name || u.username,
+            avatar_url: buildAvatarUrl(u.avatar_key, env),
+            status: normalizeStatus(u.status),
+            is_superadmin: isSuperAdmin(u.username, env),
+            created_at: u.created_at,
+          })),
+          conversations: (convsRes.results as unknown as Array<ConversationRow & { member_count: number; is_member: number }>).map(c => ({
+            id: c.id,
+            is_group: Boolean(c.is_group),
+            name: c.name,
+            member_count: Number(c.member_count || 0),
+            is_member: Boolean(c.is_member),
+            created_at: c.created_at,
+          })),
+        });
+      }
+
+      const adminJoinMatch = url.pathname.match(/^\/api\/admin\/conversations\/([^/]+)\/join$/);
+      if (adminJoinMatch && request.method === 'POST') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+        if (!user.is_superadmin) return json({ error: 'Forbidden.' }, 403);
+
+        const conversationId = decodeURIComponent(adminJoinMatch[1]);
+        const conv = await env.DB.prepare('SELECT id, is_group FROM conversations WHERE id = ?')
+          .bind(conversationId)
+          .first<{ id: string; is_group: number }>();
+        if (!conv) return json({ error: 'Conversation not found.' }, 404);
+
+        await env.DB.prepare(
+          `INSERT INTO conversation_members (conversation_id, user_id, role)
+           VALUES (?, ?, 'owner')
+           ON CONFLICT(conversation_id, user_id) DO UPDATE SET role = 'owner'`,
+        ).bind(conversationId, user.id).run();
+
+        const conversation = await loadConversationById(env, conversationId);
+        return json({ conversation });
+      }
+
+      const adminConvMatch = url.pathname.match(/^\/api\/admin\/conversations\/([^/]+)$/);
+      if (adminConvMatch && request.method === 'DELETE') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+        if (!user.is_superadmin) return json({ error: 'Forbidden.' }, 403);
+
+        const conversationId = decodeURIComponent(adminConvMatch[1]);
+        await env.DB.prepare('DELETE FROM conversations WHERE id = ?').bind(conversationId).run();
+        return json({ ok: true });
+      }
+
+      const adminUserMatch = url.pathname.match(/^\/api\/admin\/users\/([^/]+)$/);
+      if (adminUserMatch && request.method === 'DELETE') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+        if (!user.is_superadmin) return json({ error: 'Forbidden.' }, 403);
+
+        const targetUserId = decodeURIComponent(adminUserMatch[1]);
+        if (targetUserId === user.id) {
+          return json({ error: 'You cannot delete your own developer account.' }, 400);
+        }
+
+        const target = await env.DB.prepare('SELECT avatar_key FROM users WHERE id = ?')
+          .bind(targetUserId)
+          .first<{ avatar_key: string | null }>();
+        if (!target) return json({ error: 'User not found.' }, 404);
+
+        await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(targetUserId).run();
+        if (env.AVATARS && target.avatar_key) {
+          try {
+            await env.AVATARS.delete(target.avatar_key);
+          } catch {
+            // Ignore R2 cleanup failure
+          }
+        }
         return json({ ok: true });
       }
 
@@ -1488,6 +1629,9 @@ export default {
         const tokenHash = await sha256Hex(rawToken);
         const nowIso = new Date().toISOString();
 
+        const superAdmins = getSuperAdminUsernames(env);
+        const superAdminPlaceholders = superAdmins.map(() => '?').join(', ');
+
         const [authRes, deleteRes] = await env.DB.batch([
           env.DB.prepare('SELECT expires_at FROM sessions WHERE token_hash = ?').bind(tokenHash),
           env.DB.prepare(
@@ -1501,6 +1645,14 @@ export default {
                    FROM sessions
                    JOIN users ON users.id = sessions.user_id
                    WHERE sessions.token_hash = ? AND sessions.expires_at > ?
+                 )
+                 OR EXISTS (
+                   SELECT 1
+                   FROM sessions s
+                   JOIN users actor_u ON actor_u.id = s.user_id
+                   WHERE s.token_hash = ?
+                     AND s.expires_at > ?
+                     AND LOWER(actor_u.username) IN (${superAdminPlaceholders})
                  )
                  OR EXISTS (
                    SELECT 1
@@ -1519,7 +1671,7 @@ export default {
                      )
                  )
                )`,
-          ).bind(nowIso, nowIso, messageId, tokenHash, nowIso, tokenHash, nowIso),
+          ).bind(nowIso, nowIso, messageId, tokenHash, nowIso, tokenHash, nowIso, ...superAdmins, tokenHash, nowIso),
         ]);
 
         const sessionRow = authRes.results[0] as { expires_at: string } | undefined;
