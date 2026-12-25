@@ -120,6 +120,20 @@ export default function Sidebar({
           />
         </section>
       </div>
+      <div className="user-status-bar">
+        <span className={`status-indicator status-${user.status || 'online'}`} />
+        <span className="user-status-label">Status</span>
+        <select
+          className={`status-select status-${user.status || 'online'}`}
+          value={user.status || 'online'}
+          onChange={event => onChangeStatus(event.target.value as UserStatus)}
+          aria-label="Your status"
+        >
+          <option value="online">Online</option>
+          <option value="dnd">Do Not Disturb</option>
+          <option value="invisible">Offline / Invisible</option>
+        </select>
+      </div>
       <div className="user-panel">
         <div className="user-avatar-wrap">
           <div className="avatar">
@@ -134,16 +148,6 @@ export default function Sidebar({
         <div className="user-meta">
           <strong>{user.display_name || user.username}</strong>
           <span>@{user.username}</span>
-          <select
-            className={`status-select status-${user.status || 'online'}`}
-            value={user.status || 'online'}
-            onChange={event => onChangeStatus(event.target.value as UserStatus)}
-            aria-label="Your status"
-          >
-            <option value="online">Online</option>
-            <option value="dnd">Do Not Disturb</option>
-            <option value="invisible">Offline / Invisible</option>
-          </select>
         </div>
         <button type="button" title="Settings" onClick={() => open('settings')}>
           <Settings size={17} />
