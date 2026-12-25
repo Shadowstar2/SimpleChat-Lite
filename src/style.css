@@ -129,3 +129,18 @@
 .friends-group-title{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#9ea2b3}
 .role-sudo{background:#ef444426;color:#fca5a5}
 .role-select{border:1px solid #ffffff14;background:#252630;color:#eeeff5;border-radius:6px;padding:4px 7px;font-size:11.5px;font-weight:600;outline:0;cursor:pointer}
+.profile-trigger{border:0;background:none;color:inherit;padding:0;font:inherit;cursor:pointer}
+.message-author-trigger:hover strong,.topbar-profile-trigger:hover strong{text-decoration:underline;text-underline-offset:2px}
+.profile-textarea{width:100%;padding:9px 11px;border-radius:8px;border:1px solid #ffffff12;background:#17181f;color:#f0f0f5;font:inherit;font-size:13px;resize:vertical;outline:0;min-height:68px}
+.profile-textarea:focus{border-color:#8b7cff70}
+.profile-card-modal{max-width:400px}
+.profile-card-head{display:flex;align-items:center;gap:14px}
+.profile-card-titles{flex:1;min-width:0}
+.profile-card-name-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.profile-card-titles h2{margin:0;font-size:18px;line-height:1.25;color:#eeeff5}
+.profile-card-handle{display:block;margin-top:2px;font-size:12.5px;color:#9ea2b3}
+.profile-card-bio{margin:16px 0;padding:12px 13px;border-radius:10px;background:#17181f;border:1px solid #ffffff0c}
+.profile-card-section-label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#9ea2b3;margin-bottom:6px}
+.profile-card-bio p{margin:0;font-size:13px;line-height:1.5;color:#dcdee8;white-space:pre-wrap;overflow-wrap:anywhere}
+.profile-card-bio-empty{color:#777a8b !important;font-style:italic}
+.profile-friend-status{display:inline-flex;align-items:center;padding:8px 12px;border-radius:8px;background:#ffffff0c;color:#c7cad8;font-size:12.5px;font-weight:600}

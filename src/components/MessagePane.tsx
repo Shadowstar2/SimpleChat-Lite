@@ -270,6 +270,7 @@ type MessagePaneProps = {
   onNewDm: () => void;
   onOpenGroupSettings: () => void;
   onLeaveGroup: () => void;
+  onViewProfile: (username: string) => void;
   chatError: string;
 };
 
@@ -295,6 +296,7 @@ export default function MessagePane({
   onNewDm,
   onOpenGroupSettings,
   onLeaveGroup,
+  onViewProfile,
   chatError,
 }: MessagePaneProps) {
   const messagesRef = useRef<HTMLDivElement | null>(null);
@@ -449,7 +451,6 @@ export default function MessagePane({
   const dmPeers = active && !active.is_group
     ? active.members.filter(member => member.username !== currentUsername)
     : [];
-  const dmPeerHandles = dmPeers.map(member => `@${member.username}`).join(', ');
   const dmPeerStatus = dmPeers[0]?.status || 'online';
 
   return (
@@ -465,8 +466,18 @@ export default function MessagePane({
         </button>
         <div className="channel-title">
           {active?.is_group ? <Hash size={19} /> : <MessageCircle size={18} />}
-          <strong>{title}</strong>
-          {dmPeerHandles && <span className="channel-username">{dmPeerHandles}</span>}
+          {active && !active.is_group && dmPeers[0] ? (
+            <button
+              type="button"
+              className="profile-trigger topbar-profile-trigger"
+              onClick={() => onViewProfile(dmPeers[0].username)}
+              title="View profile"
+            >
+              <strong>{title}</strong>
+            </button>
+          ) : (
+            <strong>{title}</strong>
+          )}
           {active && (
             <span
               className={`online-dot ${!active.is_group ? `status-${dmPeerStatus}` : ''}`}
@@ -538,17 +549,28 @@ export default function MessagePane({
                   className={`message ${mine ? 'mine' : ''} ${highlightedId === message.id ? 'highlighted' : ''} ${mentioned ? 'mentioned' : ''}`}
                   key={message.id}
                 >
-                  <div className="avatar message-avatar">
+                  <button
+                    type="button"
+                    className="avatar message-avatar profile-trigger"
+                    onClick={() => onViewProfile(message.sender_username)}
+                    title="View profile"
+                  >
                     {message.sender_avatar_url ? (
                       <img src={message.sender_avatar_url} alt="" />
                     ) : (
                       senderName.slice(0, 1).toUpperCase()
                     )}
-                  </div>
+                  </button>
                   <div className="message-content">
                     <div className="message-by">
-                      <strong>{senderName}</strong>
-                      <span className="message-username">@{message.sender_username}</span>
+                      <button
+                        type="button"
+                        className="profile-trigger message-author-trigger"
+                        onClick={() => onViewProfile(message.sender_username)}
+                        title="View profile"
+                      >
+                        <strong>{senderName}</strong>
+                      </button>
                       <span>
                         {new Date(message.created_at).toLocaleTimeString([], {
                           hour: 'numeric',

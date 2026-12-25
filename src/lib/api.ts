@@ -7,8 +7,19 @@ export type User = {
   display_name: string;
   avatar_url?: string | null;
   status?: UserStatus;
+  bio?: string;
   is_superadmin?: boolean;
   created_at: string;
+};
+
+export type UserProfile = {
+  user_id: string;
+  username: string;
+  display_name: string;
+  avatar_url?: string | null;
+  status: PublicStatus;
+  bio: string;
+  is_superadmin?: boolean;
 };
 
 export type AdminConversationSummary = {
@@ -33,6 +44,7 @@ export type ConversationMember = {
   display_name: string;
   avatar_url?: string | null;
   status?: PublicStatus;
+  bio?: string;
   role?: MemberRole;
   is_superadmin?: boolean;
 };
@@ -43,6 +55,7 @@ export type Friend = {
   display_name: string;
   avatar_url?: string | null;
   status?: PublicStatus;
+  bio?: string;
   created_at: string;
 };
 
@@ -134,6 +147,7 @@ export async function logoutUser(): Promise<void> {
 export async function updateProfile(payload: {
   username: string;
   display_name: string;
+  bio?: string;
   password?: string;
   status?: UserStatus;
 }): Promise<User> {
@@ -142,6 +156,11 @@ export async function updateProfile(payload: {
     body: JSON.stringify(payload),
   });
   return data.user;
+}
+
+export async function fetchUserProfile(username: string): Promise<UserProfile> {
+  const data = await requestJson<{ profile: UserProfile }>(`/api/users/${encodeURIComponent(username)}`);
+  return data.profile;
 }
 
 async function resizeAvatarImage(file: File): Promise<Blob> {

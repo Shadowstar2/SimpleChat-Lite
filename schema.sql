@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS users (
   display_name text not null default '',
   avatar_key text not null default '',
   status text not null default 'online',
+  bio text not null default '',
   password_hash text not null,
   created_at text not null
 );

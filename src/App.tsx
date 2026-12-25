@@ -11,6 +11,7 @@ import {
   Friend,
   MemberRole,
   User,
+  UserProfile,
   UserStatus,
   acceptFriendRequest,
   addGroupMember,
@@ -26,6 +27,7 @@ import {
   fetchConversations,
   fetchFriends,
   fetchMessages,
+  fetchUserProfile,
   getCurrentUser,
   leaveGroup,
   loginUser,
@@ -91,7 +93,9 @@ function App() {
   );
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [bio, setBio] = useState('');
   const [password, setPassword] = useState('');
+  const [profileCard, setProfileCard] = useState<UserProfile | null>(null);
   const [authError, setAuthError] = useState('');
   const [busy, setBusy] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -107,6 +111,7 @@ function App() {
           setUser(current);
           setUsername(current.username);
           setDisplayName(current.display_name);
+          setBio(current.bio ?? '');
         }
       })
       .catch(error => {
@@ -431,6 +436,7 @@ function App() {
       setUser(authenticated);
       setUsername(authenticated.username);
       setDisplayName(authenticated.display_name);
+      setBio(authenticated.bio ?? '');
       setPassword('');
       if (authMode === 'signup') {
         try {
@@ -912,6 +918,10 @@ function App() {
       setModalError('Display name must be 1–32 characters.');
       return;
     }
+    if (bio.trim().length > 190) {
+      setModalError('Bio must be 190 characters or fewer.');
+      return;
+    }
     if (password && password.length < 6) {
       setModalError('Password must be at least 6 characters.');
       return;
@@ -922,11 +932,13 @@ function App() {
       const updated = await updateProfile({
         username: normalized,
         display_name: displayName.trim(),
+        bio: bio.trim(),
         ...(password ? { password } : {}),
       });
       setUser(updated);
       setUsername(updated.username);
       setDisplayName(updated.display_name);
+      setBio(updated.bio ?? '');
       setPassword('');
       setModal(null);
     } catch (error) {
@@ -1080,12 +1092,65 @@ function App() {
     if (nextModal === 'settings') {
       setUsername(user.username);
       setDisplayName(user.display_name);
+      setBio(user.bio ?? '');
       setPassword('');
     }
     if (nextModal === 'admin') {
       void loadAdminOverview();
     }
     setModal(nextModal);
+  };
+
+  const openUserProfile = async (targetUsername: string) => {
+    const normalized = targetUsername.trim().toLowerCase();
+    if (!normalized) return;
+
+    if (normalized === user.username) {
+      setProfileCard({
+        user_id: user.id,
+        username: user.username,
+        display_name: user.display_name,
+        avatar_url: user.avatar_url ?? null,
+        status: user.status === 'dnd' ? 'dnd' : user.status === 'invisible' ? 'offline' : 'online',
+        bio: user.bio ?? '',
+        is_superadmin: user.is_superadmin,
+      });
+      return;
+    }
+
+    const fromMember = active?.members.find(m => m.username === normalized);
+    if (fromMember) {
+      setProfileCard({
+        user_id: fromMember.user_id,
+        username: fromMember.username,
+        display_name: fromMember.display_name,
+        avatar_url: fromMember.avatar_url ?? null,
+        status: fromMember.status || 'online',
+        bio: fromMember.bio ?? '',
+        is_superadmin: fromMember.is_superadmin,
+      });
+      return;
+    }
+
+    const fromFriends = [...friends, ...incomingRequests, ...sentRequests].find(f => f.username === normalized);
+    if (fromFriends) {
+      setProfileCard({
+        user_id: fromFriends.user_id,
+        username: fromFriends.username,
+        display_name: fromFriends.display_name,
+        avatar_url: fromFriends.avatar_url ?? null,
+        status: fromFriends.status || 'online',
+        bio: fromFriends.bio ?? '',
+      });
+      return;
+    }
+
+    try {
+      const fetched = await fetchUserProfile(normalized);
+      setProfileCard(fetched);
+    } catch (error) {
+      setChatError(error instanceof Error ? error.message : 'Unable to load profile.');
+    }
   };
 
   const selectConversation = (conversation: Conversation | null, replace = false) => {
@@ -1147,8 +1212,106 @@ function App() {
         onNewDm={() => openModal('dm')}
         onOpenGroupSettings={() => openModal('group-settings')}
         onLeaveGroup={handleLeaveGroup}
+        onViewProfile={usernameToView => void openUserProfile(usernameToView)}
         chatError={chatError}
       />
+      {profileCard && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={event => event.target === event.currentTarget && setProfileCard(null)}
+        >
+          <section className="modal profile-card-modal" aria-label="User profile">
+            <div className="profile-card-head">
+              <div className="user-avatar-wrap">
+                <div className="avatar avatar-lg">
+                  {profileCard.avatar_url ? (
+                    <img src={profileCard.avatar_url} alt="" />
+                  ) : (
+                    (profileCard.display_name || profileCard.username).slice(0, 1).toUpperCase()
+                  )}
+                </div>
+                <span className={`presence-dot status-${profileCard.status}`} />
+              </div>
+              <div className="profile-card-titles">
+                <div className="profile-card-name-row">
+                  <h2>{profileCard.display_name}</h2>
+                  {profileCard.is_superadmin && <span className="role-badge role-sudo">sudo</span>}
+                </div>
+                <span className="profile-card-handle">@{profileCard.username}</span>
+              </div>
+              <button type="button" className="icon-btn" onClick={() => setProfileCard(null)} aria-label="Close profile">
+                ×
+              </button>
+            </div>
+
+            <div className="profile-card-bio">
+              <div className="profile-card-section-label">Bio</div>
+              {profileCard.bio ? (
+                <p>{profileCard.bio}</p>
+              ) : (
+                <p className="profile-card-bio-empty">No bio yet.</p>
+              )}
+            </div>
+
+            <div className="modal-actions">
+              {profileCard.user_id === user.id ? (
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    setProfileCard(null);
+                    openModal('settings');
+                  }}
+                >
+                  Edit profile
+                </button>
+              ) : (
+                <>
+                  {friends.some(f => f.user_id === profileCard.user_id) ? (
+                    <span className="profile-friend-status">Friends</span>
+                  ) : sentRequests.some(r => r.user_id === profileCard.user_id) ? (
+                    <span className="profile-friend-status">Request sent</span>
+                  ) : incomingRequests.some(r => r.user_id === profileCard.user_id) ? (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={modalBusy}
+                      onClick={async () => {
+                        await handleAcceptFriendRequest(profileCard.user_id);
+                      }}
+                    >
+                      Accept friend request
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={modalBusy}
+                      onClick={async () => {
+                        await handleSendFriendRequest(profileCard.username);
+                      }}
+                    >
+                      Add friend
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={modalBusy}
+                    onClick={async () => {
+                      const targetUsername = profileCard.username;
+                      setProfileCard(null);
+                      await handleMessageFriend(targetUsername);
+                    }}
+                  >
+                    Message
+                  </button>
+                </>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
       {modal && (
         <ChatDialog
           modal={modal}
@@ -1165,6 +1328,8 @@ function App() {
           setUsername={setUsername}
           displayName={displayName}
           setDisplayName={setDisplayName}
+          bio={bio}
+          setBio={setBio}
           password={password}
           setPassword={setPassword}
           modalError={modalError}

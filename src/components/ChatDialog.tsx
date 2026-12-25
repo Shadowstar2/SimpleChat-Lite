@@ -19,6 +19,8 @@ type ChatDialogProps = {
   setUsername: (value: string) => void;
   displayName: string;
   setDisplayName: (value: string) => void;
+  bio: string;
+  setBio: (value: string) => void;
   password: string;
   setPassword: (value: string) => void;
   modalError: string;
@@ -57,6 +59,8 @@ export default function ChatDialog({
   setUsername,
   displayName,
   setDisplayName,
+  bio,
+  setBio,
   password,
   setPassword,
   modalError,
@@ -227,6 +231,18 @@ export default function ChatDialog({
                     maxLength={32}
                   />
                   <small>Shown to people in your chats</small>
+                </label>
+                <label>
+                  Bio
+                  <textarea
+                    className="profile-textarea"
+                    value={bio}
+                    onChange={event => setBio(event.target.value)}
+                    maxLength={190}
+                    rows={3}
+                    placeholder="Tell people a little about yourself"
+                  />
+                  <small>{bio.length}/190 characters</small>
                 </label>
                 <div className="form-rule" />
                 <div className="setting-note">Update your password below if you want to change it.</div>

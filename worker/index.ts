@@ -45,6 +45,7 @@ type UserRow = {
   display_name: string | null;
   avatar_key?: string | null;
   status?: string | null;
+  bio?: string | null;
   password_hash: string;
   created_at: string;
 };
@@ -55,6 +56,7 @@ type SessionUserRow = {
   display_name: string | null;
   avatar_key?: string | null;
   status?: string | null;
+  bio?: string | null;
   created_at: string;
   expires_at: string;
 };
@@ -66,6 +68,7 @@ type AuthUser = {
   avatar_url: string | null;
   avatar_key: string;
   status: UserStatus;
+  bio: string;
   is_superadmin: boolean;
   created_at: string;
 };
@@ -87,6 +90,7 @@ type ConversationMemberRow = {
   display_name: string | null;
   avatar_key?: string | null;
   status?: string | null;
+  bio?: string | null;
   role?: string | null;
 };
 
@@ -154,19 +158,19 @@ async function ensureSchema(db: D1Database): Promise<void> {
     .prepare(
       `SELECT
          (SELECT count(*) FROM pragma_table_info('messages') WHERE name IN ('reply_to_id', 'edited_at', 'deleted_at', 'updated_at')) +
-         (SELECT count(*) FROM pragma_table_info('users') WHERE name IN ('avatar_key', 'status')) +
+         (SELECT count(*) FROM pragma_table_info('users') WHERE name IN ('avatar_key', 'status', 'bio')) +
          (SELECT count(*) FROM pragma_table_info('conversation_members') WHERE name = 'role') +
          (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('friends', 'friend_requests')) AS count`,
     )
     .first<{ count: number }>();
 
-  if ((cols?.count ?? 0) === 9) {
+  if ((cols?.count ?? 0) === 10) {
     schemaEnsured = true;
     return;
   }
 
   await db.batch([
-    db.prepare(`CREATE TABLE IF NOT EXISTS users (id text primary key, username text not null unique, display_name text not null default '', avatar_key text not null default '', status text not null default 'online', password_hash text not null, created_at text not null)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS users (id text primary key, username text not null unique, display_name text not null default '', avatar_key text not null default '', status text not null default 'online', bio text not null default '', password_hash text not null, created_at text not null)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS sessions (token_hash text primary key, user_id text not null references users(id) on delete cascade, expires_at text not null)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS conversations (id text primary key, is_group integer not null default 0, name text not null default '', created_by text not null references users(id) on delete cascade, created_at text not null)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS conversation_members (conversation_id text not null references conversations(id) on delete cascade, user_id text not null references users(id) on delete cascade, role text not null default 'member', primary key (conversation_id, user_id))`),
@@ -186,6 +190,7 @@ async function ensureSchema(db: D1Database): Promise<void> {
     `ALTER TABLE users ADD COLUMN display_name text not null default ''`,
     `ALTER TABLE users ADD COLUMN avatar_key text not null default ''`,
     `ALTER TABLE users ADD COLUMN status text not null default 'online'`,
+    `ALTER TABLE users ADD COLUMN bio text not null default ''`,
     `ALTER TABLE conversation_members ADD COLUMN role text not null default 'member'`,
     `ALTER TABLE messages ADD COLUMN conversation_id text references conversations(id) on delete cascade`,
     `ALTER TABLE messages ADD COLUMN reply_to_id text references messages(id) on delete set null`,
@@ -340,7 +345,7 @@ async function getAuthenticatedUser(request: Request, env: Env): Promise<AuthUse
   if (!rawToken) return null;
   const tokenHash = await sha256Hex(rawToken);
   const row = await env.DB.prepare(
-    'SELECT users.id, users.username, users.display_name, users.avatar_key, users.status, users.created_at, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?',
+    'SELECT users.id, users.username, users.display_name, users.avatar_key, users.status, users.bio, users.created_at, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?',
   ).bind(tokenHash).first<SessionUserRow>();
 
   if (!row) return null;
@@ -356,6 +361,7 @@ async function getAuthenticatedUser(request: Request, env: Env): Promise<AuthUse
     avatar_key: avatarKey,
     avatar_url: buildAvatarUrl(avatarKey, env),
     status: normalizeStatus(row.status),
+    bio: row.bio || '',
     is_superadmin: isSuperAdmin(row.username),
     created_at: row.created_at,
   };
@@ -379,7 +385,7 @@ async function loadConversationById(env: Env, conversationId: string) {
     .first<ConversationRow>();
   if (!conv) return null;
   const { results: members } = await env.DB.prepare(
-    'SELECT conversation_members.conversation_id, conversation_members.role, users.id as user_id, users.username, users.display_name, users.avatar_key, users.status FROM conversation_members JOIN users ON users.id = conversation_members.user_id WHERE conversation_members.conversation_id = ?',
+    'SELECT conversation_members.conversation_id, conversation_members.role, users.id as user_id, users.username, users.display_name, users.avatar_key, users.status, users.bio FROM conversation_members JOIN users ON users.id = conversation_members.user_id WHERE conversation_members.conversation_id = ?',
   ).bind(conversationId).all<ConversationMemberRow>();
 
   return {
@@ -394,6 +400,7 @@ async function loadConversationById(env: Env, conversationId: string) {
       display_name: member.display_name || member.username,
       avatar_url: buildAvatarUrl(member.avatar_key, env),
       status: publicStatus(member.status),
+      bio: member.bio || '',
       role: (member.role || 'member') as MemberRole,
       is_superadmin: isSuperAdmin(member.username),
     })),
@@ -459,6 +466,7 @@ export default {
               display_name: username,
               avatar_url: null,
               status: 'online',
+              bio: '',
               is_superadmin: isSuperAdmin(username),
               created_at: createdAt,
             },
@@ -479,7 +487,7 @@ export default {
           return json({ error: 'Enter your username and password.' }, 400);
         }
 
-        const user = await env.DB.prepare('SELECT id, username, display_name, avatar_key, status, password_hash, created_at FROM users WHERE username = ?')
+        const user = await env.DB.prepare('SELECT id, username, display_name, avatar_key, status, bio, password_hash, created_at FROM users WHERE username = ?')
           .bind(username)
           .first<UserRow>();
 
@@ -496,6 +504,7 @@ export default {
               display_name: user.display_name || user.username,
               avatar_url: buildAvatarUrl(user.avatar_key, env),
               status: normalizeStatus(user.status),
+              bio: user.bio || '',
               is_superadmin: isSuperAdmin(user.username),
               created_at: user.created_at,
             },
@@ -528,6 +537,7 @@ export default {
             display_name: user.display_name,
             avatar_url: user.avatar_url,
             status: user.status,
+            bio: user.bio,
             is_superadmin: user.is_superadmin,
             created_at: user.created_at,
           },
@@ -574,6 +584,7 @@ export default {
             display_name: user.display_name,
             avatar_url: buildAvatarUrl(newKey, env),
             status: user.status,
+            bio: user.bio,
             is_superadmin: user.is_superadmin,
             created_at: user.created_at,
           },
@@ -600,6 +611,7 @@ export default {
             display_name: user.display_name,
             avatar_url: null,
             status: user.status,
+            bio: user.bio,
             is_superadmin: user.is_superadmin,
             created_at: user.created_at,
           },
@@ -628,19 +640,23 @@ export default {
         const user = await getAuthenticatedUser(request, env);
         if (!user) return json({ error: 'Unauthorized.' }, 401);
 
-        const body = await parseJsonBody<{ username?: unknown; display_name?: unknown; password?: unknown; status?: unknown }>(request);
+        const body = await parseJsonBody<{ username?: unknown; display_name?: unknown; password?: unknown; status?: unknown; bio?: unknown }>(request);
         if (!body) return json({ error: 'Invalid JSON request body.' }, 400);
 
         const nextUsername = normalizeUsername(body.username ?? user.username);
         const nextDisplayName = typeof body.display_name === 'string' ? body.display_name.trim() : user.display_name;
         const nextPassword = typeof body.password === 'string' ? body.password : '';
         const nextStatus = body.status !== undefined ? normalizeStatus(body.status) : user.status;
+        const nextBio = typeof body.bio === 'string' ? body.bio.trim() : user.bio;
 
         if (!USERNAME_REGEX.test(nextUsername)) {
           return json({ error: 'Username must be 3–20 characters and use only letters, numbers, or underscores.' }, 400);
         }
         if (!nextDisplayName || nextDisplayName.length > 32) {
           return json({ error: 'Display name must be 1–32 characters.' }, 400);
+        }
+        if (nextBio.length > 190) {
+          return json({ error: 'Bio must be 190 characters or fewer.' }, 400);
         }
         if (nextPassword && (nextPassword.length < 6 || nextPassword.length > 128)) {
           return json({ error: 'Password must be 6–128 characters.' }, 400);
@@ -657,12 +673,12 @@ export default {
 
         if (nextPassword) {
           const passwordHash = await hashPassword(nextPassword, env.PASSWORD_PEPPER ?? '');
-          await env.DB.prepare('UPDATE users SET username = ?, display_name = ?, status = ?, password_hash = ? WHERE id = ?')
-            .bind(nextUsername, nextDisplayName, nextStatus, passwordHash, user.id)
+          await env.DB.prepare('UPDATE users SET username = ?, display_name = ?, status = ?, bio = ?, password_hash = ? WHERE id = ?')
+            .bind(nextUsername, nextDisplayName, nextStatus, nextBio, passwordHash, user.id)
             .run();
         } else {
-          await env.DB.prepare('UPDATE users SET username = ?, display_name = ?, status = ? WHERE id = ?')
-            .bind(nextUsername, nextDisplayName, nextStatus, user.id)
+          await env.DB.prepare('UPDATE users SET username = ?, display_name = ?, status = ?, bio = ? WHERE id = ?')
+            .bind(nextUsername, nextDisplayName, nextStatus, nextBio, user.id)
             .run();
         }
 
@@ -679,8 +695,39 @@ export default {
             display_name: nextDisplayName,
             avatar_url: user.avatar_url,
             status: nextStatus,
+            bio: nextBio,
             is_superadmin: user.is_superadmin,
             created_at: user.created_at,
+          },
+        });
+      }
+
+      const userProfileMatch = url.pathname.match(/^\/api\/users\/([^/]+)$/);
+      if (userProfileMatch && request.method === 'GET') {
+        const viewer = await getAuthenticatedUser(request, env);
+        if (!viewer) return json({ error: 'Unauthorized.' }, 401);
+
+        const targetUsername = normalizeUsername(decodeURIComponent(userProfileMatch[1]));
+        if (!USERNAME_REGEX.test(targetUsername)) {
+          return json({ error: 'User not found.' }, 404);
+        }
+
+        const target = await env.DB.prepare(
+          'SELECT id, username, display_name, avatar_key, status, bio, created_at FROM users WHERE username = ?',
+        ).bind(targetUsername).first<UserRow>();
+        if (!target) {
+          return json({ error: 'User not found.' }, 404);
+        }
+
+        return json({
+          profile: {
+            user_id: target.id,
+            username: target.username,
+            display_name: target.display_name || target.username,
+            avatar_url: buildAvatarUrl(target.avatar_key, env),
+            status: publicStatus(target.status),
+            bio: target.bio || '',
+            is_superadmin: isSuperAdmin(target.username),
           },
         });
       }
@@ -707,7 +754,7 @@ export default {
              ORDER BY conversations.created_at DESC`,
           ).bind(tokenHash, nowIso, ...DEFAULT_SUPERADMINS),
           env.DB.prepare(
-            `SELECT DISTINCT cm.conversation_id, cm.role, users.id as user_id, users.username, users.display_name, users.avatar_key, users.status
+            `SELECT DISTINCT cm.conversation_id, cm.role, users.id as user_id, users.username, users.display_name, users.avatar_key, users.status, users.bio
              FROM conversation_members cm
              JOIN conversations c ON c.id = cm.conversation_id
              JOIN users ON users.id = cm.user_id
@@ -731,7 +778,7 @@ export default {
         if (!convRows.length) return json({ conversations: [] });
 
         const memberRows = memberRes.results as unknown as ConversationMemberRow[];
-        const membersByConv = new Map<string, { user_id: string; username: string; display_name: string; avatar_url: string | null; status: 'online' | 'dnd' | 'offline'; role: MemberRole; is_superadmin: boolean }[]>();
+        const membersByConv = new Map<string, { user_id: string; username: string; display_name: string; avatar_url: string | null; status: 'online' | 'dnd' | 'offline'; bio: string; role: MemberRole; is_superadmin: boolean }[]>();
         for (const m of memberRows) {
           const list = membersByConv.get(m.conversation_id) ?? [];
           list.push({
@@ -740,6 +787,7 @@ export default {
             display_name: m.display_name || m.username,
             avatar_url: buildAvatarUrl(m.avatar_key, env),
             status: publicStatus(m.status),
+            bio: m.bio || '',
             role: (m.role || 'member') as MemberRole,
             is_superadmin: isSuperAdmin(m.username),
           });
@@ -1087,26 +1135,27 @@ export default {
           display_name: string | null;
           avatar_key: string | null;
           status: string | null;
+          bio: string | null;
           created_at: string;
         };
 
         const [friendsRes, incomingRes, sentRes] = await env.DB.batch([
           env.DB.prepare(
-            `SELECT users.id as user_id, users.username, users.display_name, users.avatar_key, users.status, friends.created_at
+            `SELECT users.id as user_id, users.username, users.display_name, users.avatar_key, users.status, users.bio, friends.created_at
              FROM friends
              JOIN users ON users.id = friends.friend_id
              WHERE friends.user_id = ?
              ORDER BY COALESCE(NULLIF(users.display_name, ''), users.username) COLLATE NOCASE ASC`,
           ).bind(user.id),
           env.DB.prepare(
-            `SELECT users.id as user_id, users.username, users.display_name, users.avatar_key, users.status, friend_requests.created_at
+            `SELECT users.id as user_id, users.username, users.display_name, users.avatar_key, users.status, users.bio, friend_requests.created_at
              FROM friend_requests
              JOIN users ON users.id = friend_requests.sender_id
              WHERE friend_requests.recipient_id = ?
              ORDER BY friend_requests.created_at DESC`,
           ).bind(user.id),
           env.DB.prepare(
-            `SELECT users.id as user_id, users.username, users.display_name, users.avatar_key, users.status, friend_requests.created_at
+            `SELECT users.id as user_id, users.username, users.display_name, users.avatar_key, users.status, users.bio, friend_requests.created_at
              FROM friend_requests
              JOIN users ON users.id = friend_requests.recipient_id
              WHERE friend_requests.sender_id = ?
@@ -1120,6 +1169,7 @@ export default {
           display_name: row.display_name || row.username,
           avatar_url: buildAvatarUrl(row.avatar_key, env),
           status: publicStatus(row.status),
+          bio: row.bio || '',
           created_at: row.created_at,
         });
 
