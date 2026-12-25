@@ -530,6 +530,8 @@ export default function MessagePane({
               </div>
             )}
             {messages.map((message, index) => {
+              const prevMessage = index > 0 ? messages[index - 1] : null;
+              const isFirstInGroup = !prevMessage || prevMessage.sender_username !== message.sender_username;
               const mine = message.sender_username === currentUsername;
               const senderRole = memberRoleByUsername.get(message.sender_username) || 'member';
               const canDelete =
@@ -546,31 +548,37 @@ export default function MessagePane({
               return (
                 <article
                   id={`msg-${message.id}`}
-                  className={`message ${mine ? 'mine' : ''} ${highlightedId === message.id ? 'highlighted' : ''} ${mentioned ? 'mentioned' : ''}`}
+                  className={`message ${mine ? 'mine' : ''} ${!isFirstInGroup ? 'grouped' : ''} ${highlightedId === message.id ? 'highlighted' : ''} ${mentioned ? 'mentioned' : ''}`}
                   key={message.id}
                 >
-                  <button
-                    type="button"
-                    className="avatar message-avatar profile-trigger"
-                    onClick={() => onViewProfile(message.sender_username)}
-                    title="View profile"
-                  >
-                    {message.sender_avatar_url ? (
-                      <img src={message.sender_avatar_url} alt="" />
-                    ) : (
-                      senderName.slice(0, 1).toUpperCase()
-                    )}
-                  </button>
+                  {isFirstInGroup ? (
+                    <button
+                      type="button"
+                      className="avatar message-avatar profile-trigger"
+                      onClick={() => onViewProfile(message.sender_username)}
+                      title="View profile"
+                    >
+                      {message.sender_avatar_url ? (
+                        <img src={message.sender_avatar_url} alt="" />
+                      ) : (
+                        senderName.slice(0, 1).toUpperCase()
+                      )}
+                    </button>
+                  ) : !mine ? (
+                    <div className="message-avatar-spacer" aria-hidden="true" />
+                  ) : null}
                   <div className="message-content">
                     <div className="message-by">
-                      <button
-                        type="button"
-                        className="profile-trigger message-author-trigger"
-                        onClick={() => onViewProfile(message.sender_username)}
-                        title="View profile"
-                      >
-                        <strong>{senderName}</strong>
-                      </button>
+                      {isFirstInGroup && (
+                        <button
+                          type="button"
+                          className="profile-trigger message-author-trigger"
+                          onClick={() => onViewProfile(message.sender_username)}
+                          title="View profile"
+                        >
+                          <strong>{senderName}</strong>
+                        </button>
+                      )}
                       <span>
                         {new Date(message.created_at).toLocaleTimeString([], {
                           hour: 'numeric',
@@ -579,8 +587,9 @@ export default function MessagePane({
                       </span>
                       {message.edited_at && <span className="message-edited">(edited)</span>}
                       {index === messages.length - 1 && <em>NEW</em>}
-                      {!message.pending && !isEditing && (
-                        <div className={`message-actions ${isConfirmingDelete ? 'confirming' : ''}`}>
+                    </div>
+                    {!message.pending && !isEditing && (
+                      <div className={`message-actions ${isConfirmingDelete ? 'confirming' : ''}`}>
                           {isConfirmingDelete ? (
                             <>
                               <span className="message-confirm-label">Delete?</span>
@@ -650,7 +659,6 @@ export default function MessagePane({
                           )}
                         </div>
                       )}
-                    </div>
                     {message.reply_to && (
                       message.reply_to.deleted ? (
                         <div className="message-reply deleted">

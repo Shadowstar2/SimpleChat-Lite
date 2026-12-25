@@ -20,7 +20,9 @@
 .message.highlighted{background:#8b7cff1f}
 .message-by{position:relative}
 .message-edited{color:#777a8b;font-size:10px;font-style:italic}
-.message-actions{display:inline-flex;align-items:center;gap:2px;margin-left:6px;padding:2px 4px;border-radius:8px;background:#1e1f28;border:1px solid #ffffff12;opacity:0;pointer-events:none;transition:opacity .15s ease}
+.message-content{position:relative}
+.message-actions{position:absolute;top:-14px;right:0;z-index:5;display:inline-flex;align-items:center;gap:2px;margin-left:0;padding:2px 4px;border-radius:8px;background:#1e1f28;border:1px solid #ffffff12;box-shadow:0 4px 14px #0000004d;opacity:0;pointer-events:none;transition:opacity .15s ease}
+.message:not(.mine) .message-actions{right:auto;left:0}
 .message:hover .message-actions,.message:focus-within .message-actions,.message-actions.confirming{opacity:1;pointer-events:auto}
 .message-action-btn{border:0;background:none;color:#9ea2b3;width:24px;height:24px;border-radius:6px;display:grid;place-items:center;padding:0}
 .message-action-btn:hover{background:#ffffff12;color:#eeeff5}
@@ -146,3 +148,5 @@
 .profile-friend-status{display:inline-flex;align-items:center;padding:8px 12px;border-radius:8px;background:#ffffff0c;color:#c7cad8;font-size:12.5px;font-weight:600}
 .modal-backdrop{overflow-y:auto}
 .modal{max-height:calc(100dvh - 36px);overflow-y:auto}
+.message.grouped{margin-top:8px}
+.message-avatar-spacer{width:34px;flex:none}

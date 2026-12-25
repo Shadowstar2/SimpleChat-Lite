@@ -52,7 +52,7 @@ export default function Sidebar({
           <Brand className="workspace-logo" />
           <span>
             SimpleChat
-            <small>lite</small>
+            <small>Lite v1.0.0</small>
           </span>
           <ChevronDown size={15} />
         </a>
