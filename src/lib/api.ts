@@ -1,8 +1,12 @@
+export type UserStatus = 'online' | 'dnd' | 'invisible';
+export type PublicStatus = 'online' | 'dnd' | 'offline';
+
 export type User = {
   id: string;
   username: string;
   display_name: string;
   avatar_url?: string | null;
+  status?: UserStatus;
   created_at: string;
 };
 
@@ -13,6 +17,7 @@ export type ConversationMember = {
   username: string;
   display_name: string;
   avatar_url?: string | null;
+  status?: PublicStatus;
   role?: MemberRole;
 };
 
@@ -21,7 +26,14 @@ export type Friend = {
   username: string;
   display_name: string;
   avatar_url?: string | null;
+  status?: PublicStatus;
   created_at: string;
+};
+
+export type FriendsState = {
+  friends: Friend[];
+  incoming_requests: Friend[];
+  sent_requests: Friend[];
 };
 
 export type Conversation = {
@@ -107,6 +119,7 @@ export async function updateProfile(payload: {
   username: string;
   display_name: string;
   password?: string;
+  status?: UserStatus;
 }): Promise<User> {
   const data = await requestJson<{ user: User }>('/api/auth/me', {
     method: 'PATCH',
@@ -246,17 +259,31 @@ export async function removeGroupMember(conversationId: string, userId: string):
   return data.conversation;
 }
 
-export async function fetchFriends(): Promise<Friend[]> {
-  const data = await requestJson<{ friends: Friend[] }>('/api/friends');
-  return data.friends;
+export async function fetchFriends(): Promise<FriendsState> {
+  return requestJson<FriendsState>('/api/friends');
 }
 
-export async function addFriend(username: string): Promise<Friend> {
-  const data = await requestJson<{ friend: Friend }>('/api/friends', {
+export async function sendFriendRequest(
+  username: string,
+): Promise<{ accepted: boolean; friend?: Friend; request?: Friend }> {
+  return requestJson<{ accepted: boolean; friend?: Friend; request?: Friend }>('/api/friends/requests', {
     method: 'POST',
     body: JSON.stringify({ username }),
   });
+}
+
+export async function acceptFriendRequest(senderId: string): Promise<Friend> {
+  const data = await requestJson<{ friend: Friend }>(
+    `/api/friends/requests/${encodeURIComponent(senderId)}/accept`,
+    { method: 'POST' },
+  );
   return data.friend;
+}
+
+export async function cancelOrDeclineFriendRequest(otherId: string): Promise<void> {
+  await requestJson<{ ok: boolean }>(`/api/friends/requests/${encodeURIComponent(otherId)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function removeFriend(friendId: string): Promise<void> {

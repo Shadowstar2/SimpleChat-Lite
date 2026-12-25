@@ -1,5 +1,5 @@
 import { ChevronDown, LogOut, Plus, Search, Settings, User as UserIcon } from 'lucide-react';
-import { Conversation, User } from '../lib/api';
+import { Conversation, User, UserStatus } from '../lib/api';
 import Brand from './Brand';
 import ChannelList from './ChannelList';
 
@@ -9,6 +9,7 @@ type SidebarProps = {
   active: Conversation | null;
   user: User;
   friendCount: number;
+  incomingRequestCount: number;
   search: string;
   setSearch: (value: string) => void;
   mobileOpen: boolean;
@@ -16,6 +17,7 @@ type SidebarProps = {
   onSelect: (conversation: Conversation) => void;
   onHome: () => void;
   onOpenModal: (modal: 'group' | 'dm' | 'settings') => void;
+  onChangeStatus: (status: UserStatus) => void;
   onLogout: () => void;
   clearError: () => void;
 };
@@ -26,6 +28,7 @@ export default function Sidebar({
   active,
   user,
   friendCount,
+  incomingRequestCount,
   search,
   setSearch,
   mobileOpen,
@@ -33,6 +36,7 @@ export default function Sidebar({
   onSelect,
   onHome,
   onOpenModal,
+  onChangeStatus,
   onLogout,
   clearError,
 }: SidebarProps) {
@@ -64,7 +68,11 @@ export default function Sidebar({
         >
           <UserIcon size={15} />
           <span>Your profile</span>
-          <span className="profile-shortcut-meta">{friendCount} {friendCount === 1 ? 'friend' : 'friends'}</span>
+          {incomingRequestCount > 0 ? (
+            <span className="request-pill">{incomingRequestCount} {incomingRequestCount === 1 ? 'request' : 'requests'}</span>
+          ) : (
+            <span className="profile-shortcut-meta">{friendCount} {friendCount === 1 ? 'friend' : 'friends'}</span>
+          )}
         </button>
         <nav className="sidebar-legal-links" aria-label="Site information">
           <a href="/terms"><span>Terms of Service</span><span aria-hidden="true">↗</span></a>
@@ -113,16 +121,29 @@ export default function Sidebar({
         </section>
       </div>
       <div className="user-panel">
-        <div className="avatar">
-          {user.avatar_url ? (
-            <img src={user.avatar_url} alt="" />
-          ) : (
-            (user.display_name || user.username).slice(0, 1).toUpperCase()
-          )}
+        <div className="user-avatar-wrap">
+          <div className="avatar">
+            {user.avatar_url ? (
+              <img src={user.avatar_url} alt="" />
+            ) : (
+              (user.display_name || user.username).slice(0, 1).toUpperCase()
+            )}
+          </div>
+          <span className={`presence-dot status-${user.status || 'online'}`} />
         </div>
         <div className="user-meta">
           <strong>{user.display_name || user.username}</strong>
           <span>@{user.username}</span>
+          <select
+            className={`status-select status-${user.status || 'online'}`}
+            value={user.status || 'online'}
+            onChange={event => onChangeStatus(event.target.value as UserStatus)}
+            aria-label="Your status"
+          >
+            <option value="online">Online</option>
+            <option value="dnd">Do Not Disturb</option>
+            <option value="invisible">Offline / Invisible</option>
+          </select>
         </div>
         <button type="button" title="Settings" onClick={() => open('settings')}>
           <Settings size={17} />

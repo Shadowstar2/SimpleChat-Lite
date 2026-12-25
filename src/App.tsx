@@ -9,8 +9,10 @@ import {
   Conversation,
   Friend,
   User,
-  addFriend,
+  UserStatus,
+  acceptFriendRequest,
   addGroupMember,
+  cancelOrDeclineFriendRequest,
   createDm,
   createGroup,
   deleteMessage,
@@ -27,6 +29,7 @@ import {
   removeFriend,
   removeGroupMember,
   renameGroup,
+  sendFriendRequest,
   sendMessage,
   updateGroupMemberRole,
   updateProfile,
@@ -65,6 +68,8 @@ function App() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [conversationsLoaded, setConversationsLoaded] = useState(false);
   const [friends, setFriends] = useState<Friend[]>([]);
+  const [incomingRequests, setIncomingRequests] = useState<Friend[]>([]);
+  const [sentRequests, setSentRequests] = useState<Friend[]>([]);
   const [active, setActive] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatError, setChatError] = useState('');
@@ -149,6 +154,8 @@ function App() {
       setConversations([]);
       setConversationsLoaded(false);
       setFriends([]);
+      setIncomingRequests([]);
+      setSentRequests([]);
       setActive(null);
       setMessages([]);
       setReplyingTo(null);
@@ -162,10 +169,18 @@ function App() {
       if (inFlight) return;
       inFlight = true;
       try {
-        const list = await fetchConversations();
+        const [list, friendsData] = await Promise.all([
+          fetchConversations(),
+          fetchFriends().catch(() => null),
+        ]);
         if (live) {
           setConversations(list);
           setConversationsLoaded(true);
+          if (friendsData) {
+            setFriends(friendsData.friends);
+            setIncomingRequests(friendsData.incoming_requests);
+            setSentRequests(friendsData.sent_requests);
+          }
         }
       } catch (error) {
         if (live) setChatError(error instanceof Error ? error.message : 'Failed to load conversations.');
@@ -174,13 +189,6 @@ function App() {
       }
     };
     void load();
-    void fetchFriends()
-      .then(list => {
-        if (live) setFriends(list);
-      })
-      .catch(() => {
-        // Ignore initial friend load errors
-      });
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void load();
@@ -679,20 +687,60 @@ function App() {
     }
   }
 
-  async function handleAddFriend(friendUsername: string): Promise<boolean> {
+  async function handleSendFriendRequest(friendUsername: string): Promise<boolean> {
     if (modalBusy) return false;
     setModalError('');
     setModalBusy(true);
     try {
-      const friend = await addFriend(friendUsername);
+      const result = await sendFriendRequest(friendUsername);
+      if (result.accepted && result.friend) {
+        const acceptedFriend = result.friend;
+        setIncomingRequests(prev => prev.filter(r => r.user_id !== acceptedFriend.user_id));
+        setFriends(prev => {
+          if (prev.some(f => f.user_id === acceptedFriend.user_id)) return prev;
+          return [...prev, acceptedFriend].sort((a, b) => a.display_name.localeCompare(b.display_name));
+        });
+      } else if (result.request) {
+        const req = result.request;
+        setSentRequests(prev => [req, ...prev.filter(r => r.user_id !== req.user_id)]);
+      }
+      return true;
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to send friend request.');
+      return false;
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleAcceptFriendRequest(senderId: string) {
+    if (modalBusy) return;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      const friend = await acceptFriendRequest(senderId);
+      setIncomingRequests(prev => prev.filter(r => r.user_id !== senderId));
       setFriends(prev => {
         if (prev.some(f => f.user_id === friend.user_id)) return prev;
         return [...prev, friend].sort((a, b) => a.display_name.localeCompare(b.display_name));
       });
-      return true;
     } catch (error) {
-      setModalError(error instanceof Error ? error.message : 'Failed to add friend.');
-      return false;
+      setModalError(error instanceof Error ? error.message : 'Failed to accept friend request.');
+    } finally {
+      setModalBusy(false);
+    }
+  }
+
+  async function handleDeclineOrCancelRequest(otherId: string) {
+    if (modalBusy) return;
+    setModalError('');
+    setModalBusy(true);
+    try {
+      await cancelOrDeclineFriendRequest(otherId);
+      setIncomingRequests(prev => prev.filter(r => r.user_id !== otherId));
+      setSentRequests(prev => prev.filter(r => r.user_id !== otherId));
+    } catch (error) {
+      setModalError(error instanceof Error ? error.message : 'Failed to update friend request.');
     } finally {
       setModalBusy(false);
     }
@@ -709,6 +757,23 @@ function App() {
       setModalError(error instanceof Error ? error.message : 'Failed to remove friend.');
     } finally {
       setModalBusy(false);
+    }
+  }
+
+  async function handleStatusChange(nextStatus: UserStatus) {
+    if (!user || user.status === nextStatus) return;
+    const prevUser = user;
+    setUser({ ...user, status: nextStatus });
+    try {
+      const updated = await updateProfile({
+        username: user.username,
+        display_name: user.display_name,
+        status: nextStatus,
+      });
+      setUser(updated);
+    } catch (error) {
+      setUser(prevUser);
+      setChatError(error instanceof Error ? error.message : 'Failed to update status.');
     }
   }
 
@@ -857,6 +922,8 @@ function App() {
       setConversations([]);
       setConversationsLoaded(false);
       setFriends([]);
+      setIncomingRequests([]);
+      setSentRequests([]);
       setActive(null);
       setMessages([]);
       setReplyingTo(null);
@@ -940,6 +1007,7 @@ function App() {
         active={active}
         user={user}
         friendCount={friends.length}
+        incomingRequestCount={incomingRequests.length}
         search={search}
         setSearch={setSearch}
         mobileOpen={mobileOpen}
@@ -947,6 +1015,7 @@ function App() {
         onSelect={conversation => selectConversation(conversation)}
         onHome={goHome}
         onOpenModal={openModal}
+        onChangeStatus={handleStatusChange}
         onLogout={handleLogout}
         clearError={() => setModalError('')}
       />
@@ -981,6 +1050,8 @@ function App() {
           currentUserId={user.id}
           activeGroup={active?.is_group ? active : null}
           friends={friends}
+          incomingRequests={incomingRequests}
+          sentRequests={sentRequests}
           username={username}
           setUsername={setUsername}
           displayName={displayName}
@@ -992,7 +1063,9 @@ function App() {
           onSaveSettings={handleSaveSettings}
           onUploadAvatar={handleUploadAvatar}
           onRemoveAvatar={handleRemoveAvatar}
-          onAddFriend={handleAddFriend}
+          onSendFriendRequest={handleSendFriendRequest}
+          onAcceptFriendRequest={handleAcceptFriendRequest}
+          onDeclineOrCancelRequest={handleDeclineOrCancelRequest}
           onRemoveFriend={handleRemoveFriend}
           onMessageFriend={handleMessageFriend}
           onRenameGroup={handleRenameGroup}

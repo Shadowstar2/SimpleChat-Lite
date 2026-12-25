@@ -444,13 +444,11 @@ export default function MessagePane({
     [active?.members],
   );
 
-  const dmPeerHandles =
-    active && !active.is_group
-      ? active.members
-          .filter(member => member.username !== currentUsername)
-          .map(member => `@${member.username}`)
-          .join(', ')
-      : '';
+  const dmPeers = active && !active.is_group
+    ? active.members.filter(member => member.username !== currentUsername)
+    : [];
+  const dmPeerHandles = dmPeers.map(member => `@${member.username}`).join(', ');
+  const dmPeerStatus = dmPeers[0]?.status || 'online';
 
   return (
     <main className="chat">
@@ -467,7 +465,12 @@ export default function MessagePane({
           {active?.is_group ? <Hash size={19} /> : <MessageCircle size={18} />}
           <strong>{title}</strong>
           {dmPeerHandles && <span className="channel-username">{dmPeerHandles}</span>}
-          <span className="online-dot" />
+          {active && (
+            <span
+              className={`online-dot ${!active.is_group ? `status-${dmPeerStatus}` : ''}`}
+              title={!active.is_group ? (dmPeerStatus === 'dnd' ? 'Do Not Disturb' : dmPeerStatus === 'offline' ? 'Offline' : 'Online') : undefined}
+            />
+          )}
           {active?.is_group && (
             <button
               type="button"
@@ -487,9 +490,6 @@ export default function MessagePane({
               <span>Leave group</span>
             </button>
           )}
-          <span className="secure-label">
-            <span className="online-dot" /> Online
-          </span>
         </div>
       </header>
 

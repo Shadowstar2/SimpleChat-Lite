@@ -73,7 +73,7 @@ export default function ChannelList({
                   <span className="dm-display-name">{label}</span>
                   {peer?.username && <span className="dm-username">@{peer.username}</span>}
                 </span>
-                <i />
+                <i className={`status-${peer?.status || 'online'}`} />
               </>
             )}
           </button>

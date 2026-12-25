@@ -37,11 +37,14 @@ export interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
 
+type UserStatus = 'online' | 'dnd' | 'invisible';
+
 type UserRow = {
   id: string;
   username: string;
   display_name: string | null;
   avatar_key?: string | null;
+  status?: string | null;
   password_hash: string;
   created_at: string;
 };
@@ -51,6 +54,7 @@ type SessionUserRow = {
   username: string;
   display_name: string | null;
   avatar_key?: string | null;
+  status?: string | null;
   created_at: string;
   expires_at: string;
 };
@@ -61,6 +65,7 @@ type AuthUser = {
   display_name: string;
   avatar_url: string | null;
   avatar_key: string;
+  status: UserStatus;
   created_at: string;
 };
 
@@ -80,6 +85,7 @@ type ConversationMemberRow = {
   username: string;
   display_name: string | null;
   avatar_key?: string | null;
+  status?: string | null;
   role?: string | null;
 };
 
@@ -116,6 +122,17 @@ const AVATAR_MIME_EXT: Record<string, string> = {
   'image/gif': 'gif',
 };
 
+function normalizeStatus(value: unknown): UserStatus {
+  if (value === 'dnd' || value === 'invisible') return value;
+  return 'online';
+}
+
+function publicStatus(status: string | null | undefined): 'online' | 'dnd' | 'offline' {
+  if (status === 'dnd') return 'dnd';
+  if (status === 'invisible') return 'offline';
+  return 'online';
+}
+
 function buildAvatarUrl(avatarKey: string | null | undefined, env: Env): string | null {
   if (!avatarKey) return null;
   if (env.AVATARS_PUBLIC_URL) {
@@ -130,28 +147,30 @@ async function ensureSchema(db: D1Database): Promise<void> {
     .prepare(
       `SELECT
          (SELECT count(*) FROM pragma_table_info('messages') WHERE name IN ('reply_to_id', 'edited_at', 'deleted_at', 'updated_at')) +
-         (SELECT count(*) FROM pragma_table_info('users') WHERE name = 'avatar_key') +
+         (SELECT count(*) FROM pragma_table_info('users') WHERE name IN ('avatar_key', 'status')) +
          (SELECT count(*) FROM pragma_table_info('conversation_members') WHERE name = 'role') +
-         (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'friends') AS count`,
+         (SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('friends', 'friend_requests')) AS count`,
     )
     .first<{ count: number }>();
 
-  if ((cols?.count ?? 0) === 7) {
+  if ((cols?.count ?? 0) === 9) {
     schemaEnsured = true;
     return;
   }
 
   await db.batch([
-    db.prepare(`CREATE TABLE IF NOT EXISTS users (id text primary key, username text not null unique, display_name text not null default '', avatar_key text not null default '', password_hash text not null, created_at text not null)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS users (id text primary key, username text not null unique, display_name text not null default '', avatar_key text not null default '', status text not null default 'online', password_hash text not null, created_at text not null)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS sessions (token_hash text primary key, user_id text not null references users(id) on delete cascade, expires_at text not null)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS conversations (id text primary key, is_group integer not null default 0, name text not null default '', created_by text not null references users(id) on delete cascade, created_at text not null)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS conversation_members (conversation_id text not null references conversations(id) on delete cascade, user_id text not null references users(id) on delete cascade, role text not null default 'member', primary key (conversation_id, user_id))`),
     db.prepare(`CREATE TABLE IF NOT EXISTS friends (user_id text not null references users(id) on delete cascade, friend_id text not null references users(id) on delete cascade, created_at text not null, primary key (user_id, friend_id))`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS friend_requests (sender_id text not null references users(id) on delete cascade, recipient_id text not null references users(id) on delete cascade, created_at text not null, primary key (sender_id, recipient_id))`),
     db.prepare(`CREATE TABLE IF NOT EXISTS messages (id text primary key, conversation_id text references conversations(id) on delete cascade, sender_username text not null, body text not null, reply_to_id text references messages(id) on delete set null, edited_at text, deleted_at text, updated_at text, created_at text not null)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_conversation_members_user_id ON conversation_members(user_id)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_friends_user_id ON friends(user_id)`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_friend_requests_recipient_id ON friend_requests(recipient_id)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_messages_conversation_created_at ON messages(conversation_id, created_at)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at)`),
   ]);
@@ -159,6 +178,7 @@ async function ensureSchema(db: D1Database): Promise<void> {
   const alterColumns = [
     `ALTER TABLE users ADD COLUMN display_name text not null default ''`,
     `ALTER TABLE users ADD COLUMN avatar_key text not null default ''`,
+    `ALTER TABLE users ADD COLUMN status text not null default 'online'`,
     `ALTER TABLE conversation_members ADD COLUMN role text not null default 'member'`,
     `ALTER TABLE messages ADD COLUMN conversation_id text references conversations(id) on delete cascade`,
     `ALTER TABLE messages ADD COLUMN reply_to_id text references messages(id) on delete set null`,
@@ -313,7 +333,7 @@ async function getAuthenticatedUser(request: Request, env: Env): Promise<AuthUse
   if (!rawToken) return null;
   const tokenHash = await sha256Hex(rawToken);
   const row = await env.DB.prepare(
-    'SELECT users.id, users.username, users.display_name, users.avatar_key, users.created_at, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?',
+    'SELECT users.id, users.username, users.display_name, users.avatar_key, users.status, users.created_at, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?',
   ).bind(tokenHash).first<SessionUserRow>();
 
   if (!row) return null;
@@ -328,6 +348,7 @@ async function getAuthenticatedUser(request: Request, env: Env): Promise<AuthUse
     display_name: row.display_name || row.username,
     avatar_key: avatarKey,
     avatar_url: buildAvatarUrl(avatarKey, env),
+    status: normalizeStatus(row.status),
     created_at: row.created_at,
   };
 }
@@ -350,7 +371,7 @@ async function loadConversationById(env: Env, conversationId: string) {
     .first<ConversationRow>();
   if (!conv) return null;
   const { results: members } = await env.DB.prepare(
-    'SELECT conversation_members.conversation_id, conversation_members.role, users.id as user_id, users.username, users.display_name, users.avatar_key FROM conversation_members JOIN users ON users.id = conversation_members.user_id WHERE conversation_members.conversation_id = ?',
+    'SELECT conversation_members.conversation_id, conversation_members.role, users.id as user_id, users.username, users.display_name, users.avatar_key, users.status FROM conversation_members JOIN users ON users.id = conversation_members.user_id WHERE conversation_members.conversation_id = ?',
   ).bind(conversationId).all<ConversationMemberRow>();
 
   return {
@@ -364,6 +385,7 @@ async function loadConversationById(env: Env, conversationId: string) {
       username: member.username,
       display_name: member.display_name || member.username,
       avatar_url: buildAvatarUrl(member.avatar_key, env),
+      status: publicStatus(member.status),
       role: (member.role || 'member') as MemberRole,
     })),
   };
@@ -421,7 +443,7 @@ export default {
 
         const rawToken = await createSession(env, id);
         return json(
-          { user: { id, username, display_name: username, avatar_url: null, created_at: createdAt } },
+          { user: { id, username, display_name: username, avatar_url: null, status: 'online', created_at: createdAt } },
           201,
           { 'set-cookie': buildSessionCookie(rawToken, request, url) },
         );
@@ -438,7 +460,7 @@ export default {
           return json({ error: 'Enter your username and password.' }, 400);
         }
 
-        const user = await env.DB.prepare('SELECT id, username, display_name, avatar_key, password_hash, created_at FROM users WHERE username = ?')
+        const user = await env.DB.prepare('SELECT id, username, display_name, avatar_key, status, password_hash, created_at FROM users WHERE username = ?')
           .bind(username)
           .first<UserRow>();
 
@@ -454,6 +476,7 @@ export default {
               username: user.username,
               display_name: user.display_name || user.username,
               avatar_url: buildAvatarUrl(user.avatar_key, env),
+              status: normalizeStatus(user.status),
               created_at: user.created_at,
             },
           },
@@ -484,6 +507,7 @@ export default {
             username: user.username,
             display_name: user.display_name,
             avatar_url: user.avatar_url,
+            status: user.status,
             created_at: user.created_at,
           },
         });
@@ -528,6 +552,7 @@ export default {
             username: user.username,
             display_name: user.display_name,
             avatar_url: buildAvatarUrl(newKey, env),
+            status: user.status,
             created_at: user.created_at,
           },
         });
@@ -552,6 +577,7 @@ export default {
             username: user.username,
             display_name: user.display_name,
             avatar_url: null,
+            status: user.status,
             created_at: user.created_at,
           },
         });
@@ -579,12 +605,13 @@ export default {
         const user = await getAuthenticatedUser(request, env);
         if (!user) return json({ error: 'Unauthorized.' }, 401);
 
-        const body = await parseJsonBody<{ username?: unknown; display_name?: unknown; password?: unknown }>(request);
+        const body = await parseJsonBody<{ username?: unknown; display_name?: unknown; password?: unknown; status?: unknown }>(request);
         if (!body) return json({ error: 'Invalid JSON request body.' }, 400);
 
         const nextUsername = normalizeUsername(body.username ?? user.username);
         const nextDisplayName = typeof body.display_name === 'string' ? body.display_name.trim() : user.display_name;
         const nextPassword = typeof body.password === 'string' ? body.password : '';
+        const nextStatus = body.status !== undefined ? normalizeStatus(body.status) : user.status;
 
         if (!USERNAME_REGEX.test(nextUsername)) {
           return json({ error: 'Username must be 3–20 characters and use only letters, numbers, or underscores.' }, 400);
@@ -607,12 +634,12 @@ export default {
 
         if (nextPassword) {
           const passwordHash = await hashPassword(nextPassword, env.PASSWORD_PEPPER ?? '');
-          await env.DB.prepare('UPDATE users SET username = ?, display_name = ?, password_hash = ? WHERE id = ?')
-            .bind(nextUsername, nextDisplayName, passwordHash, user.id)
+          await env.DB.prepare('UPDATE users SET username = ?, display_name = ?, status = ?, password_hash = ? WHERE id = ?')
+            .bind(nextUsername, nextDisplayName, nextStatus, passwordHash, user.id)
             .run();
         } else {
-          await env.DB.prepare('UPDATE users SET username = ?, display_name = ? WHERE id = ?')
-            .bind(nextUsername, nextDisplayName, user.id)
+          await env.DB.prepare('UPDATE users SET username = ?, display_name = ?, status = ? WHERE id = ?')
+            .bind(nextUsername, nextDisplayName, nextStatus, user.id)
             .run();
         }
 
@@ -628,6 +655,7 @@ export default {
             username: nextUsername,
             display_name: nextDisplayName,
             avatar_url: user.avatar_url,
+            status: nextStatus,
             created_at: user.created_at,
           },
         });
@@ -650,7 +678,7 @@ export default {
              ORDER BY conversations.created_at DESC`,
           ).bind(tokenHash, nowIso),
           env.DB.prepare(
-            `SELECT cm.conversation_id, cm.role, users.id as user_id, users.username, users.display_name, users.avatar_key
+            `SELECT cm.conversation_id, cm.role, users.id as user_id, users.username, users.display_name, users.avatar_key, users.status
              FROM conversation_members cm
              JOIN conversation_members self_cm ON self_cm.conversation_id = cm.conversation_id
              JOIN sessions ON sessions.user_id = self_cm.user_id
@@ -670,7 +698,7 @@ export default {
         if (!convRows.length) return json({ conversations: [] });
 
         const memberRows = memberRes.results as unknown as ConversationMemberRow[];
-        const membersByConv = new Map<string, { user_id: string; username: string; display_name: string; avatar_url: string | null; role: MemberRole }[]>();
+        const membersByConv = new Map<string, { user_id: string; username: string; display_name: string; avatar_url: string | null; status: 'online' | 'dnd' | 'offline'; role: MemberRole }[]>();
         for (const m of memberRows) {
           const list = membersByConv.get(m.conversation_id) ?? [];
           list.push({
@@ -678,6 +706,7 @@ export default {
             username: m.username,
             display_name: m.display_name || m.username,
             avatar_url: buildAvatarUrl(m.avatar_key, env),
+            status: publicStatus(m.status),
             role: (m.role || 'member') as MemberRole,
           });
           membersByConv.set(m.conversation_id, list);
@@ -1012,26 +1041,56 @@ export default {
         const user = await getAuthenticatedUser(request, env);
         if (!user) return json({ error: 'Unauthorized.' }, 401);
 
-        const { results } = await env.DB.prepare(
-          `SELECT users.id as user_id, users.username, users.display_name, users.avatar_key, friends.created_at
-           FROM friends
-           JOIN users ON users.id = friends.friend_id
-           WHERE friends.user_id = ?
-           ORDER BY COALESCE(NULLIF(users.display_name, ''), users.username) COLLATE NOCASE ASC`,
-        ).bind(user.id).all<{ user_id: string; username: string; display_name: string | null; avatar_key: string | null; created_at: string }>();
+        type FriendQueryRow = {
+          user_id: string;
+          username: string;
+          display_name: string | null;
+          avatar_key: string | null;
+          status: string | null;
+          created_at: string;
+        };
+
+        const [friendsRes, incomingRes, sentRes] = await env.DB.batch([
+          env.DB.prepare(
+            `SELECT users.id as user_id, users.username, users.display_name, users.avatar_key, users.status, friends.created_at
+             FROM friends
+             JOIN users ON users.id = friends.friend_id
+             WHERE friends.user_id = ?
+             ORDER BY COALESCE(NULLIF(users.display_name, ''), users.username) COLLATE NOCASE ASC`,
+          ).bind(user.id),
+          env.DB.prepare(
+            `SELECT users.id as user_id, users.username, users.display_name, users.avatar_key, users.status, friend_requests.created_at
+             FROM friend_requests
+             JOIN users ON users.id = friend_requests.sender_id
+             WHERE friend_requests.recipient_id = ?
+             ORDER BY friend_requests.created_at DESC`,
+          ).bind(user.id),
+          env.DB.prepare(
+            `SELECT users.id as user_id, users.username, users.display_name, users.avatar_key, users.status, friend_requests.created_at
+             FROM friend_requests
+             JOIN users ON users.id = friend_requests.recipient_id
+             WHERE friend_requests.sender_id = ?
+             ORDER BY friend_requests.created_at DESC`,
+          ).bind(user.id),
+        ]);
+
+        const mapRow = (row: FriendQueryRow) => ({
+          user_id: row.user_id,
+          username: row.username,
+          display_name: row.display_name || row.username,
+          avatar_url: buildAvatarUrl(row.avatar_key, env),
+          status: publicStatus(row.status),
+          created_at: row.created_at,
+        });
 
         return json({
-          friends: results.map(f => ({
-            user_id: f.user_id,
-            username: f.username,
-            display_name: f.display_name || f.username,
-            avatar_url: buildAvatarUrl(f.avatar_key, env),
-            created_at: f.created_at,
-          })),
+          friends: (friendsRes.results as unknown as FriendQueryRow[]).map(mapRow),
+          incoming_requests: (incomingRes.results as unknown as FriendQueryRow[]).map(mapRow),
+          sent_requests: (sentRes.results as unknown as FriendQueryRow[]).map(mapRow),
         });
       }
 
-      if (url.pathname === '/api/friends' && request.method === 'POST') {
+      if (url.pathname === '/api/friends/requests' && request.method === 'POST') {
         const user = await getAuthenticatedUser(request, env);
         if (!user) return json({ error: 'Unauthorized.' }, 401);
 
@@ -1043,33 +1102,102 @@ export default {
           return json({ error: 'Enter a valid username (3–20 characters).' }, 400);
         }
         if (targetUsername === user.username) {
-          return json({ error: "You can't add yourself as a friend." }, 400);
+          return json({ error: "You can't send a friend request to yourself." }, 400);
         }
 
-        const target = await env.DB.prepare('SELECT id, username, display_name, avatar_key FROM users WHERE username = ?')
+        const target = await env.DB.prepare('SELECT id, username, display_name, avatar_key, status FROM users WHERE username = ?')
           .bind(targetUsername)
-          .first<{ id: string; username: string; display_name: string | null; avatar_key: string | null }>();
+          .first<{ id: string; username: string; display_name: string | null; avatar_key: string | null; status: string | null }>();
         if (!target) {
           return json({ error: `No user found with username @${targetUsername}.` }, 404);
         }
 
-        const createdAt = new Date().toISOString();
-        await env.DB.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)')
-          .bind(user.id, target.id, createdAt)
+        const [alreadyFriends, outgoingExists, incomingExists] = await env.DB.batch([
+          env.DB.prepare('SELECT 1 FROM friends WHERE user_id = ? AND friend_id = ?').bind(user.id, target.id),
+          env.DB.prepare('SELECT 1 FROM friend_requests WHERE sender_id = ? AND recipient_id = ?').bind(user.id, target.id),
+          env.DB.prepare('SELECT 1 FROM friend_requests WHERE sender_id = ? AND recipient_id = ?').bind(target.id, user.id),
+        ]);
+
+        if (alreadyFriends.results.length > 0) {
+          return json({ error: `You are already friends with @${target.username}.` }, 409);
+        }
+        if (outgoingExists.results.length > 0) {
+          return json({ error: `Friend request already sent to @${target.username}.` }, 409);
+        }
+
+        const nowIso = new Date().toISOString();
+        const entry = {
+          user_id: target.id,
+          username: target.username,
+          display_name: target.display_name || target.username,
+          avatar_url: buildAvatarUrl(target.avatar_key, env),
+          status: publicStatus(target.status),
+          created_at: nowIso,
+        };
+
+        if (incomingExists.results.length > 0) {
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM friend_requests WHERE sender_id = ? AND recipient_id = ?').bind(target.id, user.id),
+            env.DB.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)').bind(user.id, target.id, nowIso),
+            env.DB.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)').bind(target.id, user.id, nowIso),
+          ]);
+          return json({ accepted: true, friend: entry }, 201);
+        }
+
+        await env.DB.prepare('INSERT INTO friend_requests (sender_id, recipient_id, created_at) VALUES (?, ?, ?)')
+          .bind(user.id, target.id, nowIso)
           .run();
 
-        return json(
-          {
-            friend: {
-              user_id: target.id,
-              username: target.username,
-              display_name: target.display_name || target.username,
-              avatar_url: buildAvatarUrl(target.avatar_key, env),
-              created_at: createdAt,
-            },
+        return json({ accepted: false, request: entry }, 201);
+      }
+
+      const acceptRequestMatch = url.pathname.match(/^\/api\/friends\/requests\/([^/]+)\/accept$/);
+      if (acceptRequestMatch && request.method === 'POST') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const senderId = decodeURIComponent(acceptRequestMatch[1]);
+        const reqRow = await env.DB.prepare(
+          `SELECT users.id as user_id, users.username, users.display_name, users.avatar_key, users.status
+           FROM friend_requests
+           JOIN users ON users.id = friend_requests.sender_id
+           WHERE friend_requests.sender_id = ? AND friend_requests.recipient_id = ?`,
+        ).bind(senderId, user.id).first<{ user_id: string; username: string; display_name: string | null; avatar_key: string | null; status: string | null }>();
+
+        if (!reqRow) {
+          return json({ error: 'Friend request not found.' }, 404);
+        }
+
+        const nowIso = new Date().toISOString();
+        await env.DB.batch([
+          env.DB.prepare('DELETE FROM friend_requests WHERE sender_id = ? AND recipient_id = ?').bind(senderId, user.id),
+          env.DB.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)').bind(user.id, senderId, nowIso),
+          env.DB.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)').bind(senderId, user.id, nowIso),
+        ]);
+
+        return json({
+          friend: {
+            user_id: reqRow.user_id,
+            username: reqRow.username,
+            display_name: reqRow.display_name || reqRow.username,
+            avatar_url: buildAvatarUrl(reqRow.avatar_key, env),
+            status: publicStatus(reqRow.status),
+            created_at: nowIso,
           },
-          201,
-        );
+        });
+      }
+
+      const requestMatch = url.pathname.match(/^\/api\/friends\/requests\/([^/]+)$/);
+      if (requestMatch && request.method === 'DELETE') {
+        const user = await getAuthenticatedUser(request, env);
+        if (!user) return json({ error: 'Unauthorized.' }, 401);
+
+        const otherId = decodeURIComponent(requestMatch[1]);
+        await env.DB.prepare(
+          'DELETE FROM friend_requests WHERE (sender_id = ? AND recipient_id = ?) OR (sender_id = ? AND recipient_id = ?)',
+        ).bind(user.id, otherId, otherId, user.id).run();
+
+        return json({ ok: true });
       }
 
       const friendMatch = url.pathname.match(/^\/api\/friends\/([^/]+)$/);
@@ -1078,8 +1206,8 @@ export default {
         if (!user) return json({ error: 'Unauthorized.' }, 401);
 
         const friendId = decodeURIComponent(friendMatch[1]);
-        await env.DB.prepare('DELETE FROM friends WHERE user_id = ? AND friend_id = ?')
-          .bind(user.id, friendId)
+        await env.DB.prepare('DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)')
+          .bind(user.id, friendId, friendId, user.id)
           .run();
 
         return json({ ok: true });

@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { Camera, Crown, MessageCircle, Shield, Trash2, UserMinus, UserPlus, Users, X } from 'lucide-react';
+import { Camera, Check, Crown, MessageCircle, Shield, Trash2, UserMinus, UserPlus, Users, X } from 'lucide-react';
 import { Conversation, Friend } from '../lib/api';
 
 type Modal = 'group' | 'dm' | 'settings' | 'group-settings' | null;
@@ -11,6 +11,8 @@ type ChatDialogProps = {
   currentUserId: string;
   activeGroup: Conversation | null;
   friends: Friend[];
+  incomingRequests: Friend[];
+  sentRequests: Friend[];
   username: string;
   setUsername: (value: string) => void;
   displayName: string;
@@ -22,7 +24,9 @@ type ChatDialogProps = {
   onSaveSettings: (event: FormEvent) => void;
   onUploadAvatar: (file: File) => void;
   onRemoveAvatar: () => void;
-  onAddFriend: (username: string) => Promise<boolean>;
+  onSendFriendRequest: (username: string) => Promise<boolean>;
+  onAcceptFriendRequest: (senderId: string) => void;
+  onDeclineOrCancelRequest: (otherId: string) => void;
   onRemoveFriend: (friendId: string) => void;
   onMessageFriend: (username: string) => void;
   onRenameGroup: (name: string) => void;
@@ -39,6 +43,8 @@ export default function ChatDialog({
   currentUserId,
   activeGroup,
   friends,
+  incomingRequests,
+  sentRequests,
   username,
   setUsername,
   displayName,
@@ -50,7 +56,9 @@ export default function ChatDialog({
   onSaveSettings,
   onUploadAvatar,
   onRemoveAvatar,
-  onAddFriend,
+  onSendFriendRequest,
+  onAcceptFriendRequest,
+  onDeclineOrCancelRequest,
   onRemoveFriend,
   onMessageFriend,
   onRenameGroup,
@@ -134,6 +142,7 @@ export default function ChatDialog({
                 onClick={() => setProfileTab('friends')}
               >
                 <Users size={13} /> Friends ({friends.length})
+                {incomingRequests.length > 0 && <span className="request-pill">{incomingRequests.length}</span>}
               </button>
             </div>
 
@@ -235,19 +244,19 @@ export default function ChatDialog({
                   onSubmit={async event => {
                     event.preventDefault();
                     if (!friendUsername.trim()) return;
-                    const ok = await onAddFriend(friendUsername);
+                    const ok = await onSendFriendRequest(friendUsername);
                     if (ok) setFriendUsername('');
                   }}
                 >
                   <input
                     value={friendUsername}
                     onChange={event => setFriendUsername(event.target.value)}
-                    placeholder="Add friend by @username"
+                    placeholder="Send friend request by @username"
                     maxLength={21}
                     aria-label="Friend username"
                   />
                   <button type="submit" className="primary" disabled={busy || !friendUsername.trim()}>
-                    <UserPlus size={14} /> Add
+                    <UserPlus size={14} /> Send
                   </button>
                 </form>
 
@@ -257,46 +266,129 @@ export default function ChatDialog({
                   </div>
                 )}
 
-                <div className="member-list">
-                  {friends.length === 0 ? (
-                    <div className="side-empty">No friends added yet. Add someone by their @username above.</div>
-                  ) : (
-                    friends.map(friend => (
-                      <div key={friend.user_id} className="member-row">
-                        <div className="avatar tiny">
-                          {friend.avatar_url ? (
-                            <img src={friend.avatar_url} alt="" />
-                          ) : (
-                            (friend.display_name || friend.username).slice(0, 1).toUpperCase()
-                          )}
-                        </div>
-                        <div className="member-meta">
-                          <strong>{friend.display_name}</strong>
-                          <span>@{friend.username}</span>
-                        </div>
-                        <div className="member-row-actions">
-                          <button
-                            type="button"
-                            className="secondary compact-btn"
-                            disabled={busy}
-                            onClick={() => onMessageFriend(friend.username)}
-                            title="Send direct message"
-                          >
-                            <MessageCircle size={13} /> Message
-                          </button>
-                          <button
-                            type="button"
-                            className="secondary compact-btn danger"
-                            disabled={busy}
-                            onClick={() => onRemoveFriend(friend.user_id)}
-                            title="Remove friend"
-                          >
-                            <UserMinus size={13} />
-                          </button>
-                        </div>
+                <div className="friends-sections">
+                  {incomingRequests.length > 0 && (
+                    <div className="friends-group">
+                      <div className="friends-group-title">Incoming Requests ({incomingRequests.length})</div>
+                      <div className="member-list">
+                        {incomingRequests.map(req => (
+                          <div key={req.user_id} className="member-row">
+                            <div className="avatar tiny">
+                              {req.avatar_url ? (
+                                <img src={req.avatar_url} alt="" />
+                              ) : (
+                                (req.display_name || req.username).slice(0, 1).toUpperCase()
+                              )}
+                            </div>
+                            <div className="member-meta">
+                              <strong>{req.display_name}</strong>
+                              <span>@{req.username}</span>
+                            </div>
+                            <div className="member-row-actions">
+                              <button
+                                type="button"
+                                className="primary compact-btn"
+                                disabled={busy}
+                                onClick={() => onAcceptFriendRequest(req.user_id)}
+                              >
+                                <Check size={13} /> Accept
+                              </button>
+                              <button
+                                type="button"
+                                className="secondary compact-btn danger"
+                                disabled={busy}
+                                onClick={() => onDeclineOrCancelRequest(req.user_id)}
+                                title="Decline request"
+                              >
+                                <X size={13} />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
                       </div>
-                    ))
+                    </div>
                   )}
+
+                  {sentRequests.length > 0 && (
+                    <div className="friends-group">
+                      <div className="friends-group-title">Sent Friend Requests ({sentRequests.length})</div>
+                      <div className="member-list">
+                        {sentRequests.map(req => (
+                          <div key={req.user_id} className="member-row">
+                            <div className="avatar tiny">
+                              {req.avatar_url ? (
+                                <img src={req.avatar_url} alt="" />
+                              ) : (
+                                (req.display_name || req.username).slice(0, 1).toUpperCase()
+                              )}
+                            </div>
+                            <div className="member-meta">
+                              <strong>{req.display_name}</strong>
+                              <span>@{req.username}</span>
+                            </div>
+                            <div className="member-row-actions">
+                              <button
+                                type="button"
+                                className="secondary compact-btn danger"
+                                disabled={busy}
+                                onClick={() => onDeclineOrCancelRequest(req.user_id)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="friends-group">
+                    <div className="friends-group-title">Friends ({friends.length})</div>
+                    <div className="member-list">
+                      {friends.length === 0 ? (
+                        <div className="side-empty">No friends yet. Send a friend request by @username above.</div>
+                      ) : (
+                        friends.map(friend => (
+                          <div key={friend.user_id} className="member-row">
+                            <div className="user-avatar-wrap">
+                              <div className="avatar tiny">
+                                {friend.avatar_url ? (
+                                  <img src={friend.avatar_url} alt="" />
+                                ) : (
+                                  (friend.display_name || friend.username).slice(0, 1).toUpperCase()
+                                )}
+                              </div>
+                              <span className={`presence-dot small status-${friend.status || 'online'}`} />
+                            </div>
+                            <div className="member-meta">
+                              <strong>{friend.display_name}</strong>
+                              <span>@{friend.username}</span>
+                            </div>
+                            <div className="member-row-actions">
+                              <button
+                                type="button"
+                                className="secondary compact-btn"
+                                disabled={busy}
+                                onClick={() => onMessageFriend(friend.username)}
+                                title="Send direct message"
+                              >
+                                <MessageCircle size={13} /> Message
+                              </button>
+                              <button
+                                type="button"
+                                className="secondary compact-btn danger"
+                                disabled={busy}
+                                onClick={() => onRemoveFriend(friend.user_id)}
+                                title="Remove friend"
+                              >
+                                <UserMinus size={13} />
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
