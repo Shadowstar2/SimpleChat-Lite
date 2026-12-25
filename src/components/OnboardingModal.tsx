@@ -21,7 +21,7 @@ export default function OnboardingModal({
   onRemoveAvatar,
   onFinish,
 }: OnboardingModalProps) {
-  const [step, setStep] = useState<1 | 2>(1);
+  const [step, setStep] = useState<1 | 2 | 3>(1);
   const [displayName, setDisplayName] = useState(user.display_name || user.username);
   const [localError, setLocalError] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -54,15 +54,21 @@ export default function OnboardingModal({
         <div className="modal-head">
           <div>
             <div className="onboarding-step-pill">
-              <Sparkles size={12} /> Step {step} of 2
+              <Sparkles size={12} /> Step {step} of 3
             </div>
             <h2 id="onboarding-title">
-              {step === 1 ? 'Make your profile yours' : 'You’re all set'}
+              {step === 1
+                ? 'Set your display name'
+                : step === 2
+                  ? 'Choose a custom avatar'
+                  : 'You’re all set'}
             </h2>
             <p>
               {step === 1
-                ? 'Choose how your name appears in chats and optionally add a profile picture.'
-                : 'Here are a few quick tips to help you get around SimpleChat Lite.'}
+                ? 'Choose how your name appears in chats. People can still find you by @username.'
+                : step === 2
+                  ? 'Upload a profile picture so people recognize you in chats, or skip for now.'
+                  : 'Here are a few quick tips to help you get around SimpleChat Lite.'}
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={onFinish} aria-label="Close onboarding">
@@ -85,9 +91,26 @@ export default function OnboardingModal({
                 placeholder="e.g. Alex"
                 autoFocus
               />
-              <small>Shown on your messages · people still find you by @{user.username}</small>
+              <small>Shown on your messages · your handle is @{user.username}</small>
             </label>
 
+            {combinedError && (
+              <div className="notice" role="alert">
+                {combinedError}
+              </div>
+            )}
+
+            <div className="modal-actions">
+              <button type="button" className="secondary" onClick={onFinish} disabled={busy}>
+                Skip
+              </button>
+              <button className="primary" disabled={busy}>
+                {busy ? 'Saving…' : 'Save & continue'}
+              </button>
+            </div>
+          </form>
+        ) : step === 2 ? (
+          <div className="stack">
             <div className="onboarding-avatar-box">
               <div className="avatar avatar-lg">
                 {user.avatar_url ? (
@@ -138,14 +161,14 @@ export default function OnboardingModal({
             )}
 
             <div className="modal-actions">
-              <button type="button" className="secondary" onClick={onFinish} disabled={busy}>
-                Skip
+              <button type="button" className="secondary" onClick={() => setStep(1)} disabled={busy}>
+                Back
               </button>
-              <button className="primary" disabled={busy}>
-                {busy ? 'Saving…' : 'Save & continue'}
+              <button type="button" className="primary" onClick={() => setStep(3)} disabled={busy}>
+                {user.avatar_url ? 'Continue' : 'Skip for now'}
               </button>
             </div>
-          </form>
+          </div>
         ) : (
           <div className="stack">
             <ul className="onboarding-tips">
@@ -193,7 +216,7 @@ export default function OnboardingModal({
             </ul>
 
             <div className="modal-actions">
-              <button type="button" className="secondary" onClick={() => setStep(1)}>
+              <button type="button" className="secondary" onClick={() => setStep(2)}>
                 Back
               </button>
               <button type="button" className="primary" onClick={onFinish}>
