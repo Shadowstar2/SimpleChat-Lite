@@ -9,6 +9,7 @@ import {
   ChatMessage,
   Conversation,
   Friend,
+  MemberRole,
   User,
   UserStatus,
   acceptFriendRequest,
@@ -665,7 +666,7 @@ function App() {
     }
   }
 
-  async function handleUpdateMemberRole(userId: string, role: 'admin' | 'member') {
+  async function handleUpdateMemberRole(userId: string, role: MemberRole) {
     if (!active || !active.is_group || modalBusy) return;
     setModalError('');
     setModalBusy(true);

@@ -33,7 +33,6 @@ export interface Env {
   DB: D1Database;
   AVATARS?: R2Bucket;
   AVATARS_PUBLIC_URL?: string;
-  ADMIN_USERNAMES?: string;
   PASSWORD_PEPPER?: string;
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
@@ -126,21 +125,8 @@ const AVATAR_MIME_EXT: Record<string, string> = {
 
 const DEFAULT_SUPERADMINS = ['shadowstardev'];
 
-function getSuperAdminUsernames(env: Env): string[] {
-  const list = [...DEFAULT_SUPERADMINS];
-  if (env.ADMIN_USERNAMES) {
-    for (const entry of env.ADMIN_USERNAMES.split(',')) {
-      const normalized = normalizeUsername(entry);
-      if (normalized && !list.includes(normalized)) {
-        list.push(normalized);
-      }
-    }
-  }
-  return list;
-}
-
-function isSuperAdmin(username: string, env: Env): boolean {
-  return getSuperAdminUsernames(env).includes(username.trim().toLowerCase());
+function isSuperAdmin(username: string): boolean {
+  return DEFAULT_SUPERADMINS.includes(username.trim().toLowerCase());
 }
 
 function normalizeStatus(value: unknown): UserStatus {
@@ -370,7 +356,7 @@ async function getAuthenticatedUser(request: Request, env: Env): Promise<AuthUse
     avatar_key: avatarKey,
     avatar_url: buildAvatarUrl(avatarKey, env),
     status: normalizeStatus(row.status),
-    is_superadmin: isSuperAdmin(row.username, env),
+    is_superadmin: isSuperAdmin(row.username),
     created_at: row.created_at,
   };
 }
@@ -409,6 +395,7 @@ async function loadConversationById(env: Env, conversationId: string) {
       avatar_url: buildAvatarUrl(member.avatar_key, env),
       status: publicStatus(member.status),
       role: (member.role || 'member') as MemberRole,
+      is_superadmin: isSuperAdmin(member.username),
     })),
   };
 }
@@ -472,7 +459,7 @@ export default {
               display_name: username,
               avatar_url: null,
               status: 'online',
-              is_superadmin: isSuperAdmin(username, env),
+              is_superadmin: isSuperAdmin(username),
               created_at: createdAt,
             },
           },
@@ -509,7 +496,7 @@ export default {
               display_name: user.display_name || user.username,
               avatar_url: buildAvatarUrl(user.avatar_key, env),
               status: normalizeStatus(user.status),
-              is_superadmin: isSuperAdmin(user.username, env),
+              is_superadmin: isSuperAdmin(user.username),
               created_at: user.created_at,
             },
           },
@@ -703,28 +690,37 @@ export default {
         if (!rawToken) return json({ error: 'Unauthorized.' }, 401);
         const tokenHash = await sha256Hex(rawToken);
         const nowIso = new Date().toISOString();
+        const superPlaceholders = DEFAULT_SUPERADMINS.map(() => '?').join(', ');
 
         const [authRes, convRes, memberRes] = await env.DB.batch([
-          env.DB.prepare('SELECT expires_at FROM sessions WHERE token_hash = ?').bind(tokenHash),
           env.DB.prepare(
-            `SELECT conversations.id, conversations.is_group, conversations.name, conversations.created_by, conversations.created_at
+            'SELECT users.username, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?',
+          ).bind(tokenHash),
+          env.DB.prepare(
+            `SELECT DISTINCT conversations.id, conversations.is_group, conversations.name, conversations.created_by, conversations.created_at
              FROM conversations
-             JOIN conversation_members ON conversation_members.conversation_id = conversations.id
-             JOIN sessions ON sessions.user_id = conversation_members.user_id
-             WHERE sessions.token_hash = ? AND sessions.expires_at > ?
+             LEFT JOIN conversation_members ON conversation_members.conversation_id = conversations.id
+             JOIN sessions ON sessions.token_hash = ? AND sessions.expires_at > ?
+             JOIN users actor_u ON actor_u.id = sessions.user_id
+             WHERE conversation_members.user_id = sessions.user_id
+                OR (conversations.is_group = 1 AND LOWER(actor_u.username) IN (${superPlaceholders}))
              ORDER BY conversations.created_at DESC`,
-          ).bind(tokenHash, nowIso),
+          ).bind(tokenHash, nowIso, ...DEFAULT_SUPERADMINS),
           env.DB.prepare(
-            `SELECT cm.conversation_id, cm.role, users.id as user_id, users.username, users.display_name, users.avatar_key, users.status
+            `SELECT DISTINCT cm.conversation_id, cm.role, users.id as user_id, users.username, users.display_name, users.avatar_key, users.status
              FROM conversation_members cm
-             JOIN conversation_members self_cm ON self_cm.conversation_id = cm.conversation_id
-             JOIN sessions ON sessions.user_id = self_cm.user_id
+             JOIN conversations c ON c.id = cm.conversation_id
              JOIN users ON users.id = cm.user_id
-             WHERE sessions.token_hash = ? AND sessions.expires_at > ?`,
-          ).bind(tokenHash, nowIso),
+             JOIN sessions ON sessions.token_hash = ? AND sessions.expires_at > ?
+             JOIN users actor_u ON actor_u.id = sessions.user_id
+             WHERE EXISTS (
+               SELECT 1 FROM conversation_members self_cm
+               WHERE self_cm.conversation_id = cm.conversation_id AND self_cm.user_id = sessions.user_id
+             ) OR (c.is_group = 1 AND LOWER(actor_u.username) IN (${superPlaceholders}))`,
+          ).bind(tokenHash, nowIso, ...DEFAULT_SUPERADMINS),
         ]);
 
-        const sessionRow = authRes.results[0] as { expires_at: string } | undefined;
+        const sessionRow = authRes.results[0] as { username: string; expires_at: string } | undefined;
         if (!sessionRow) return json({ error: 'Unauthorized.' }, 401);
         if (Date.parse(sessionRow.expires_at) <= Date.now()) {
           await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
@@ -735,7 +731,7 @@ export default {
         if (!convRows.length) return json({ conversations: [] });
 
         const memberRows = memberRes.results as unknown as ConversationMemberRow[];
-        const membersByConv = new Map<string, { user_id: string; username: string; display_name: string; avatar_url: string | null; status: 'online' | 'dnd' | 'offline'; role: MemberRole }[]>();
+        const membersByConv = new Map<string, { user_id: string; username: string; display_name: string; avatar_url: string | null; status: 'online' | 'dnd' | 'offline'; role: MemberRole; is_superadmin: boolean }[]>();
         for (const m of memberRows) {
           const list = membersByConv.get(m.conversation_id) ?? [];
           list.push({
@@ -745,6 +741,7 @@ export default {
             avatar_url: buildAvatarUrl(m.avatar_key, env),
             status: publicStatus(m.status),
             role: (m.role || 'member') as MemberRole,
+            is_superadmin: isSuperAdmin(m.username),
           });
           membersByConv.set(m.conversation_id, list);
         }
@@ -992,9 +989,12 @@ export default {
         const body = await parseJsonBody<{ role?: unknown }>(request);
         if (!body) return json({ error: 'Invalid JSON request body.' }, 400);
 
-        const nextRole = body.role === 'admin' || body.role === 'member' ? body.role : null;
+        const nextRole =
+          body.role === 'admin' || body.role === 'member' || (user.is_superadmin && body.role === 'owner')
+            ? body.role
+            : null;
         if (!nextRole) {
-          return json({ error: 'Role must be admin or member.' }, 400);
+          return json({ error: user.is_superadmin ? 'Role must be owner, admin, or member.' : 'Role must be admin or member.' }, 400);
         }
 
         const selfMembership = await env.DB.prepare(
@@ -1267,7 +1267,7 @@ export default {
             display_name: u.display_name || u.username,
             avatar_url: buildAvatarUrl(u.avatar_key, env),
             status: normalizeStatus(u.status),
-            is_superadmin: isSuperAdmin(u.username, env),
+            is_superadmin: isSuperAdmin(u.username),
             created_at: u.created_at,
           })),
           conversations: (convsRes.results as unknown as Array<ConversationRow & { member_count: number; is_member: number }>).map(c => ({
@@ -1294,9 +1294,8 @@ export default {
         if (!conv) return json({ error: 'Conversation not found.' }, 404);
 
         await env.DB.prepare(
-          `INSERT INTO conversation_members (conversation_id, user_id, role)
-           VALUES (?, ?, 'owner')
-           ON CONFLICT(conversation_id, user_id) DO UPDATE SET role = 'owner'`,
+          `INSERT OR IGNORE INTO conversation_members (conversation_id, user_id, role)
+           VALUES (?, ?, 'member')`,
         ).bind(conversationId, user.id).run();
 
         const conversation = await loadConversationById(env, conversationId);
@@ -1368,8 +1367,9 @@ export default {
         const tokenHash = await sha256Hex(rawToken);
         const nowIso = new Date().toISOString();
 
+        const superPlaceholders = DEFAULT_SUPERADMINS.map(() => '?').join(', ');
         const membershipSubquery =
-          'EXISTS (SELECT 1 FROM conversation_members JOIN sessions ON sessions.user_id = conversation_members.user_id WHERE conversation_members.conversation_id = ? AND sessions.token_hash = ? AND sessions.expires_at > ?)';
+          `(EXISTS (SELECT 1 FROM conversation_members JOIN sessions ON sessions.user_id = conversation_members.user_id WHERE conversation_members.conversation_id = ? AND sessions.token_hash = ? AND sessions.expires_at > ?) OR EXISTS (SELECT 1 FROM conversations c JOIN sessions s ON s.token_hash = ? AND s.expires_at > ? JOIN users actor_u ON actor_u.id = s.user_id WHERE c.id = ? AND (c.is_group = 1 OR 1=1) AND LOWER(actor_u.username) IN (${superPlaceholders})))`;
 
         const selectFields = `SELECT messages.id, messages.conversation_id, messages.sender_username, users.display_name as sender_display_name, users.avatar_key as sender_avatar_key, messages.body,
            messages.reply_to_id, reply_msg.sender_username as reply_sender_username, reply_user.display_name as reply_sender_display_name, reply_msg.body as reply_body,
@@ -1388,7 +1388,7 @@ export default {
                    AND ${membershipSubquery}
                  ORDER BY COALESCE(messages.updated_at, messages.created_at) ASC, messages.id ASC
                  LIMIT 200`,
-              ).bind(conversationId, after, after, afterId, conversationId, tokenHash, nowIso)
+              ).bind(conversationId, after, after, afterId, conversationId, tokenHash, nowIso, tokenHash, nowIso, conversationId, ...DEFAULT_SUPERADMINS)
             : env.DB.prepare(
                 `${selectFields}
                  WHERE messages.conversation_id = ?
@@ -1396,7 +1396,7 @@ export default {
                    AND ${membershipSubquery}
                  ORDER BY COALESCE(messages.updated_at, messages.created_at) ASC, messages.id ASC
                  LIMIT 200`,
-              ).bind(conversationId, after, conversationId, tokenHash, nowIso)
+              ).bind(conversationId, after, conversationId, tokenHash, nowIso, tokenHash, nowIso, conversationId, ...DEFAULT_SUPERADMINS)
           : env.DB.prepare(
               `${selectFields}
                WHERE messages.conversation_id = ?
@@ -1404,13 +1404,16 @@ export default {
                  AND ${membershipSubquery}
                ORDER BY messages.created_at DESC, messages.id DESC
                LIMIT 200`,
-            ).bind(conversationId, conversationId, tokenHash, nowIso);
+            ).bind(conversationId, conversationId, tokenHash, nowIso, tokenHash, nowIso, conversationId, ...DEFAULT_SUPERADMINS);
 
         const [authRes, membershipRes, messagesRes] = await env.DB.batch([
           env.DB.prepare('SELECT expires_at FROM sessions WHERE token_hash = ?').bind(tokenHash),
           env.DB.prepare(
-            'SELECT 1 as ok FROM conversation_members JOIN sessions ON sessions.user_id = conversation_members.user_id WHERE conversation_members.conversation_id = ? AND sessions.token_hash = ? AND sessions.expires_at > ?',
-          ).bind(conversationId, tokenHash, nowIso),
+            `SELECT 1 as ok FROM conversation_members JOIN sessions ON sessions.user_id = conversation_members.user_id WHERE conversation_members.conversation_id = ? AND sessions.token_hash = ? AND sessions.expires_at > ?
+             UNION ALL
+             SELECT 1 as ok FROM conversations c JOIN sessions s ON s.token_hash = ? AND s.expires_at > ? JOIN users u ON u.id = s.user_id WHERE c.id = ? AND LOWER(u.username) IN (${superPlaceholders})
+             LIMIT 1`,
+          ).bind(conversationId, tokenHash, nowIso, tokenHash, nowIso, conversationId, ...DEFAULT_SUPERADMINS),
           messagesStmt,
         ]);
 
@@ -1479,6 +1482,8 @@ export default {
         const nowIso = new Date().toISOString();
         const messageId = crypto.randomUUID();
 
+        const superPlaceholders = DEFAULT_SUPERADMINS.map(() => '?').join(', ');
+
         const batchStatements = [
           env.DB.prepare(
             'SELECT users.username, users.display_name, users.avatar_key, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ?',
@@ -1488,8 +1493,11 @@ export default {
              SELECT ?, ?, users.username, ?, ?, ?, ?
              FROM sessions
              JOIN users ON users.id = sessions.user_id
-             JOIN conversation_members ON conversation_members.user_id = users.id
-             WHERE sessions.token_hash = ? AND sessions.expires_at > ? AND conversation_members.conversation_id = ?
+             WHERE sessions.token_hash = ? AND sessions.expires_at > ?
+               AND (
+                 EXISTS (SELECT 1 FROM conversation_members cm WHERE cm.conversation_id = ? AND cm.user_id = users.id)
+                 OR (EXISTS (SELECT 1 FROM conversations c WHERE c.id = ?) AND LOWER(users.username) IN (${superPlaceholders}))
+               )
                AND (? = '' OR EXISTS (SELECT 1 FROM messages rm WHERE rm.id = ? AND rm.conversation_id = ? AND rm.deleted_at IS NULL))`,
           ).bind(
             messageId,
@@ -1501,6 +1509,8 @@ export default {
             tokenHash,
             nowIso,
             conversationId,
+            conversationId,
+            ...DEFAULT_SUPERADMINS,
             replyToId,
             replyToId,
             conversationId,
@@ -1629,8 +1639,7 @@ export default {
         const tokenHash = await sha256Hex(rawToken);
         const nowIso = new Date().toISOString();
 
-        const superAdmins = getSuperAdminUsernames(env);
-        const superAdminPlaceholders = superAdmins.map(() => '?').join(', ');
+        const superAdminPlaceholders = DEFAULT_SUPERADMINS.map(() => '?').join(', ');
 
         const [authRes, deleteRes] = await env.DB.batch([
           env.DB.prepare('SELECT expires_at FROM sessions WHERE token_hash = ?').bind(tokenHash),
@@ -1671,7 +1680,7 @@ export default {
                      )
                  )
                )`,
-          ).bind(nowIso, nowIso, messageId, tokenHash, nowIso, tokenHash, nowIso, ...superAdmins, tokenHash, nowIso),
+          ).bind(nowIso, nowIso, messageId, tokenHash, nowIso, tokenHash, nowIso, ...DEFAULT_SUPERADMINS, tokenHash, nowIso),
         ]);
 
         const sessionRow = authRes.results[0] as { expires_at: string } | undefined;

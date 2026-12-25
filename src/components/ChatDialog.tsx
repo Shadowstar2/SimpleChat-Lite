@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { Camera, Check, Crown, Hash, LogIn, MessageCircle, Shield, Trash2, UserMinus, UserPlus, Users, X } from 'lucide-react';
-import { AdminOverview, Conversation, Friend } from '../lib/api';
+import { AdminOverview, Conversation, Friend, MemberRole } from '../lib/api';
 
 type Modal = 'group' | 'dm' | 'settings' | 'group-settings' | 'admin' | null;
 
@@ -33,7 +33,7 @@ type ChatDialogProps = {
   onMessageFriend: (username: string) => void;
   onRenameGroup: (name: string) => void;
   onAddGroupMember: (username: string) => Promise<boolean>;
-  onUpdateMemberRole: (userId: string, role: 'admin' | 'member') => void;
+  onUpdateMemberRole: (userId: string, role: MemberRole) => void;
   onRemoveGroupMember: (userId: string) => void;
   onAdminJoinConversation: (conversationId: string) => void;
   onAdminDeleteConversation: (conversationId: string) => void;
@@ -125,7 +125,7 @@ export default function ChatDialog({
               {modal === 'settings'
                 ? 'Manage your profile, avatar, and friends list.'
                 : modal === 'group-settings'
-                  ? `${activeGroup?.members.length || 0} members · Your role: ${isSuperAdmin ? 'developer admin' : selfGroupRole}`
+                  ? `${activeGroup?.members.length || 0} members · Your role: ${isSuperAdmin ? 'SUDO / Developer' : selfGroupRole}`
                   : modal === 'admin'
                     ? 'Full access across all groups, conversations, and accounts.'
                     : modal === 'dm'
@@ -459,7 +459,7 @@ export default function ChatDialog({
                         disabled={busy}
                         onClick={() => onAdminJoinConversation(conv.id)}
                       >
-                        <LogIn size={13} /> {conv.is_member ? 'Open' : 'Join as Owner'}
+                        <LogIn size={13} /> {conv.is_member ? 'Open' : 'Join & Open'}
                       </button>
                       <button
                         type="button"
@@ -592,9 +592,10 @@ export default function ChatDialog({
               {activeGroup.members.map(member => {
                 const role = member.role || 'member';
                 const isSelf = member.user_id === currentUserId;
+                const isMemberSudo = Boolean(member.is_superadmin);
                 const canRemove =
                   !isSelf &&
-                  (isGroupOwner || (selfGroupRole === 'admin' && role === 'member'));
+                  (isSuperAdmin || (selfGroupRole === 'owner' && !isMemberSudo) || (selfGroupRole === 'admin' && role === 'member' && !isMemberSudo));
                 return (
                   <div key={member.user_id} className="member-row">
                     <div className="avatar tiny">
@@ -611,12 +612,30 @@ export default function ChatDialog({
                       </strong>
                       <span>@{member.username}</span>
                     </div>
-                    <span className={`role-badge role-${role}`}>
-                      {role === 'owner' ? <Crown size={11} /> : role === 'admin' ? <Shield size={11} /> : null}
-                      {role}
-                    </span>
+                    {isMemberSudo ? (
+                      <span className="role-badge role-sudo">
+                        <Shield size={11} /> sudo
+                      </span>
+                    ) : (
+                      <span className={`role-badge role-${role}`}>
+                        {role === 'owner' ? <Crown size={11} /> : role === 'admin' ? <Shield size={11} /> : null}
+                        {role}
+                      </span>
+                    )}
                     <div className="member-row-actions">
-                      {isGroupOwner && !isSelf && role !== 'owner' && (
+                      {isSuperAdmin && !isSelf && !isMemberSudo ? (
+                        <select
+                          className="role-select"
+                          value={role}
+                          disabled={busy}
+                          onChange={event => onUpdateMemberRole(member.user_id, event.target.value as MemberRole)}
+                          aria-label={`Role for ${member.username}`}
+                        >
+                          <option value="owner">Owner</option>
+                          <option value="admin">Admin</option>
+                          <option value="member">Member</option>
+                        </select>
+                      ) : isGroupOwner && !isSelf && role !== 'owner' && !isMemberSudo ? (
                         <button
                           type="button"
                           className="secondary compact-btn"
@@ -626,7 +645,7 @@ export default function ChatDialog({
                         >
                           {role === 'admin' ? 'Demote' : 'Make admin'}
                         </button>
-                      )}
+                      ) : null}
                       {canRemove && (
                         <button
                           type="button"

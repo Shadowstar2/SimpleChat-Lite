@@ -34,6 +34,7 @@ export type ConversationMember = {
   avatar_url?: string | null;
   status?: PublicStatus;
   role?: MemberRole;
+  is_superadmin?: boolean;
 };
 
 export type Friend = {
@@ -252,7 +253,7 @@ export async function addGroupMember(conversationId: string, username: string): 
 export async function updateGroupMemberRole(
   conversationId: string,
   userId: string,
-  role: 'admin' | 'member',
+  role: MemberRole,
 ): Promise<Conversation> {
   const data = await requestJson<{ conversation: Conversation }>(
     `/api/conversations/${encodeURIComponent(conversationId)}/members/${encodeURIComponent(userId)}`,
